@@ -1,0 +1,541 @@
+---
+title: "MWAS examples"
+author: "Daoming Wang"
+date: "2024/05/20"
+output:
+  html_document: 
+    theme: flatly
+    highlight: espresso
+    toc: true
+    toc_depth: 4
+    toc_float: true
+  word_document: default
+  pdf_document:
+    includes:
+      in_header: header.tex
+      keep_tex: yes
+      latex_engine: xelatex
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+## 1 Preparation
+
+### 1.1 Library
+
+```{r 1.1}
+suppressMessages(source("functions.R"))
+```
+
+### 1.2 Input
+
+```{r 1.2}
+geneAnno.df <- read_rds("01.cleanData/annotation/geneAnno.df.rds")
+snpAnno <- read_rds("00.rawData/snpAnno/snpAnno.rds")
+speInfo<-read.table("01.cleanData/speInfo/GT_Pro.909species.info.v2.0.tsv", sep = "\t", header = T, check.names = F)
+phenInfo<-read.table("02.phenotype_summary/phenInfoSumm.tsv", sep = "\t",header = T, check.names = F)
+load("01.cleanData/phenotype/full_phen.RData")
+meta.ptDS <- read_rds("00.rawData/mediation/mediator.11349snp.AF.reformat.rds") 
+sampleCohorts<-read.table("00.rawData/cohortList/sampleCohorts.tsv",header = F)
+meta.qc <- read_rds("11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.rds") %>%
+  dplyr::filter((Imact == "Missense_variant" | Imact == "Start_or_stop_codon") & Annotation != "hypothetical protein" & (!is.na(P.dmp)))
+dmp.qc <- fread("13.catalogue/dmp.db.tsv", sep = "\t", header = T) %>%
+  dplyr::filter(StudyWideSig == T & (SnvType == "Missense_variant" | SnvType == "Start_or_stop_codon") & GeneProduct != "hypothetical protein") %>%
+  dplyr::rename(SNP = SNV, BETA.dmp = EffectSize, P.dmp = P)
+
+```
+
+### 1.3 Clean
+
+```{r 1.3}
+ptDS.dmp <- sampleCohorts$V1[sampleCohorts$V2=="dmp"] %>% match(rownames(meta.ptDS)) %>% meta.ptDS[.,]
+#colnames(ptDS.dmp) <- paste("X",colnames(ptDS.dmp),sep = "")
+phen.dmp     <- sampleCohorts$V1[sampleCohorts$V2=="dmp"] %>% match(rownames(full_phen)) %>% full_phen[.,]
+dmp.qc$SuperClass <- dmp.qc$Phenotype %>% match(phenInfo$UnifiedName) %>% phenInfo$SuperClass[.]
+
+meta.phen.snp <- meta.qc %>% dplyr::select(SuperClass, Phenotype, SNP) %>% dplyr::filter(SuperClass != "Exposure")
+meta.phen.snp$SuperClass[meta.phen.snp$Phenotype=="Age"] <- "Age"
+meta.phen.snp <- meta.phen.snp %>% dplyr::select(SuperClass, SNP)
+age.intrin.snp <- meta.phen.snp %>% unique %>% .[,2] %>% table %>% sort(decreasing = T) %>% .[.>=2] %>% names
+
+if (!dir.exists("15.mediationAnalysis/age")) {dir.create("15.mediationAnalysis/age")}
+write.table(age.intrin.snp, "15.mediationAnalysis/age/ageMediator.54snp.tsv", sep = "\t", row.names = F ,col.names = F, quote = F)
+age.mediator.ds <- read_rds("00.rawData/mwas/examples/genotype/ageMediator.54snp.AF.reformat.rds")
+```
+
+## 2 Exposure-SNV-intrinsic phenotype mediation relationships
+
+### 2.1 Select candidate groups
+
+```{r 2.1}
+meta.phen.snp <- meta.qc %>% dplyr::select(SuperClass, SNP) %>% dplyr::select(SNP, SuperClass)
+dmp.phen.snp  <- dmp.qc  %>% dplyr::select(SuperClass, SNP) %>% dplyr::select(SNP, SuperClass)
+phen.snp      <- rbind(meta.phen.snp, dmp.phen.snp)
+
+exp.intrin.snp <- phen.snp %>% unique %>% .[,1] %>% table %>% sort(decreasing = T) %>% .[.>=2] %>% names
+
+# Meta-analysis
+mwasMeta.cl.dmp.exp    <- meta.qc[meta.qc$SNP %in% exp.intrin.snp,] %>% dplyr::filter(SuperClass=="Exposure") %>% 
+  dplyr::select(SuperClass, Phenotype, SNP, BETA.dmp, P.dmp)
+mwasMeta.cl.dmp.intrin <- meta.qc[meta.qc$SNP %in% exp.intrin.snp,] %>% dplyr::filter(SuperClass=="Intrinsic") %>% 
+  dplyr::select(SuperClass, Phenotype, SNP, BETA.dmp, P.dmp)
+
+# Single cohort 
+mwasCoh.cl.dmp.exp    <- dmp.qc[dmp.qc$SNP %in% exp.intrin.snp,] %>% dplyr::filter(SuperClass=="Exposure") %>% 
+  dplyr::select(SuperClass, Phenotype, SNP, BETA.dmp, P.dmp)
+mwasCoh.cl.dmp.intrin <- dmp.qc[dmp.qc$SNP %in% exp.intrin.snp,] %>% dplyr::filter(SuperClass=="Intrinsic") %>% 
+  dplyr::select(SuperClass, Phenotype, SNP, BETA.dmp, P.dmp)
+
+# Merge
+mwas.cl.dmp.exp     <- rbind(mwasMeta.cl.dmp.exp, mwasCoh.cl.dmp.exp)
+mwas.cl.dmp.intrin  <- rbind(mwasMeta.cl.dmp.intrin , mwasCoh.cl.dmp.intrin)
+
+mwas.cl.dmp.exp.intrin <- dplyr::full_join(mwas.cl.dmp.exp, mwas.cl.dmp.intrin, by = "SNP", suffix = c(".exp", ".intrin"), relationship = "many-to-many") %>% na.omit()
+
+# phenotype association
+
+phen.exp.intrin.assoc <- expand.grid(Exposure = unique(mwas.cl.dmp.exp.intrin$Phenotype.exp), Intrinsic = unique(mwas.cl.dmp.exp.intrin$Phenotype.intrin)) %>%
+  dplyr::filter(Intrinsic != "Height" & Intrinsic != "Sex" & Intrinsic != "Age")
+phen.exp.intrin.assoc$Exposure <- as.character(phen.exp.intrin.assoc$Exposure)
+phen.exp.intrin.assoc$Intrinsic <- as.character(phen.exp.intrin.assoc$Intrinsic)
+phen.exp.intrin.assoc$Beta <- NA
+phen.exp.intrin.assoc$SE   <- NA
+phen.exp.intrin.assoc$P    <- NA
+phen.exp.intrin.assoc$N    <- NA
+
+for (i in 1:nrow(phen.exp.intrin.assoc)) {
+  #  i<-1
+  cat(paste(i,"\n"))
+  df_i <- data.frame(
+    Exposure  = phen.dmp[,phen.exp.intrin.assoc$Exposure[i]],
+    Intrinsic = phen.dmp[,phen.exp.intrin.assoc$Intrinsic[i]],
+    Age = phen.dmp$Age,
+    Sex = phen.dmp$Sex
+  ) %>%
+    na.omit()
+  
+  if(phenInfo$ValueType[match(phen.exp.intrin.assoc$Intrinsic[i], phenInfo$UnifiedName)] != "Binary"){
+    lm_res <- lm(Intrinsic~Exposure+Age+Sex, data = df_i) %>% summary()
+    phen.exp.intrin.assoc$Exposure[i]  <- phen.exp.intrin.assoc$Exposure[i]
+    phen.exp.intrin.assoc$Intrinsic[i] <- phen.exp.intrin.assoc$Intrinsic[i]
+    phen.exp.intrin.assoc$Beta[i]      <- lm_res$coefficients[match("Exposure", rownames(lm_res$coefficients)), 1]
+    phen.exp.intrin.assoc$SE[i]        <- lm_res$coefficients[match("Exposure", rownames(lm_res$coefficients)), 2]
+    phen.exp.intrin.assoc$P[i]         <- lm_res$coefficients[match("Exposure", rownames(lm_res$coefficients)), 4]
+    phen.exp.intrin.assoc$N[i]         <- nrow(df_i)
+  }else{
+    df_i$Intrinsic <- as.factor(df_i$Intrinsic)
+    lr_res <- glm(Intrinsic~Exposure+Age+Sex, data = df_i, family = 'binomial') %>% summary()
+    phen.exp.intrin.assoc$Exposure[i]  <- phen.exp.intrin.assoc$Exposure[i]
+    phen.exp.intrin.assoc$Intrinsic[i] <- phen.exp.intrin.assoc$Intrinsic[i]
+    phen.exp.intrin.assoc$Beta[i]      <- lr_res$coefficients[match("Exposure", rownames(lr_res$coefficients)), 1]
+    phen.exp.intrin.assoc$SE[i]        <- lr_res$coefficients[match("Exposure", rownames(lr_res$coefficients)), 2]
+    phen.exp.intrin.assoc$P[i]         <- lr_res$coefficients[match("Exposure", rownames(lr_res$coefficients)), 4]
+    phen.exp.intrin.assoc$N[i]         <- nrow(df_i)
+  }
+}
+
+phen.exp.intrin.assoc$Class <- match(phen.exp.intrin.assoc$Exposure,  phenInfo$UnifiedName) %>% phenInfo$Class[.]
+phen.exp.intrin.assoc <- phen.exp.intrin.assoc %>% dplyr::filter(Class == "Diet" | Class =="CurrentExposure")
+phen.exp.intrin.assoc$adjustP <- p.adjust(phen.exp.intrin.assoc$P, method = "BH")
+
+mwas.cl.dmp.exp.intrin$Exp.Intrin.Beta <- paste(mwas.cl.dmp.exp.intrin$Phenotype.exp,mwas.cl.dmp.exp.intrin$Phenotype.intrin) %>%
+  match(paste(phen.exp.intrin.assoc$Exposure, phen.exp.intrin.assoc$Intrinsic)) %>%
+  phen.exp.intrin.assoc$Beta[.]
+mwas.cl.dmp.exp.intrin$Exp.Intrin.P <- paste(mwas.cl.dmp.exp.intrin$Phenotype.exp,mwas.cl.dmp.exp.intrin$Phenotype.intrin) %>%
+  match(paste(phen.exp.intrin.assoc$Exposure, phen.exp.intrin.assoc$Intrinsic)) %>%
+  phen.exp.intrin.assoc$P[.]
+mwas.cl.dmp.exp.intrin$Exp.Intrin.N <- paste(mwas.cl.dmp.exp.intrin$Phenotype.exp,mwas.cl.dmp.exp.intrin$Phenotype.intrin) %>%
+  match(paste(phen.exp.intrin.assoc$Exposure, phen.exp.intrin.assoc$Intrinsic)) %>%
+  phen.exp.intrin.assoc$N[.]
+mwas.cl.dmp.exp.intrin$Exp.Intrin.adjP <- paste(mwas.cl.dmp.exp.intrin$Phenotype.exp,mwas.cl.dmp.exp.intrin$Phenotype.intrin) %>%
+  match(paste(phen.exp.intrin.assoc$Exposure, phen.exp.intrin.assoc$Intrinsic)) %>%
+  phen.exp.intrin.assoc$adjustP[.]
+mwas.cl.dmp.exp.intrin <- na.omit(mwas.cl.dmp.exp.intrin)
+mwas.cl.dmp.exp.intrin.sig <- mwas.cl.dmp.exp.intrin %>% 
+  dplyr::filter(Exp.Intrin.P < 0.05 & (BETA.dmp.exp * BETA.dmp.intrin * Exp.Intrin.Beta > 0) & (Phenotype.intrin != "Sex" & Phenotype.intrin != "Age" & Phenotype.intrin != "Height"))
+
+#meta.ptDS  <- read.table("00.rawData/mediation/mediator.11349snp.AF.reformat.tsv", sep = "\t")
+#saveRDS(meta.ptDS, file = "00.rawData/mediation/mediator.11349snp.AF.reformat.rds")
+mwas.cl.dmp.exp.intrin.sig$SNP <- paste("X", mwas.cl.dmp.exp.intrin.sig$SNP, sep = "")
+exp_snp_intrin_df <- mwas.cl.dmp.exp.intrin.sig %>% dplyr::select(Phenotype.exp, SNP, Phenotype.intrin)
+write.table(exp_snp_intrin_df, "15.mediationAnalysis/exp_snp_intrin_df.tsv",sep = "\t", row.names = F, col.names = T, quote = F)
+
+mediator.snp <- unique(exp_snp_intrin_df$SNP)
+if (!dir.exists("15.mediationAnalysis")) {dir.create("15.mediationAnalysis")}
+write.table(mediator.snp, "15.mediationAnalysis/mediator.snp.tsv", sep = "\t", row.names = F, col.names = F, quote = F)
+```
+
+### 2.2 Pre-Mediation analysis
+
+```{r 2.2, warning = FALSE, eval=FALSE}
+exp_snp_intrin_df.contin <- exp_snp_intrin_df %>% dplyr::filter(Phenotype.intrin %in% phenInfo$UnifiedName[phenInfo$ValueType!="Binary"])
+exp_snp_intrin_df.binary <- exp_snp_intrin_df %>% dplyr::filter(Phenotype.intrin %in% phenInfo$UnifiedName[phenInfo$ValueType=="Binary"])
+
+# Binary intrinsic factor
+date() 
+mediation_res.binary<-NULL
+for (i in 1:nrow(exp_snp_intrin_df.binary)) { # nrow(exp_snp_intrin_df.binary)
+#  i<-1
+  cat(paste(i,"\n"))
+  res_i<-lr_bimediation(as.character(exp_snp_intrin_df.binary[i,]),
+                        indvDf=phen.dmp, 
+                        dvDf1=ptDS.dmp, 
+                        dvDf2=phen.dmp, 
+                        covDf=phen.dmp, 
+                        covar=c('Age','Sex'),
+                        simN = 10)
+  
+  mediation_res.binary[[i]]<-res_i
+}
+date()
+
+snp_mediation.binary <- matrix(unlist(mediation_res.binary), ncol = 34, byrow = T) %>% as.data.frame
+colnames(snp_mediation.binary)<-names(mediation_res.binary[[1]])
+
+if (!dir.exists("15.mediationAnalysis")) {dir.create("15.mediationAnalysis")}
+if (!dir.exists("15.mediationAnalysis/RData")) {dir.create("15.mediationAnalysis/RData")}
+save(snp_mediation.binary, file = "15.mediationAnalysis/RData/snp_mediation.binary.RData")
+write.table(snp_mediation.binary,"15.mediationAnalysis/snp_mediation.binary.tsv",
+            sep = "\t", col.names = T, row.names = F, quote = F)
+
+snp_mediation.binary.preSlct <- snp_mediation.binary %>% 
+  dplyr::filter( (dir1.ACME.p<=0.2 & dir1.Prop.mediated>0 & dir1.Prop.mediated.p<=0.2) |
+                   (dir2.ACME.p<=0.2 & dir2.Prop.mediated>0 & dir2.Prop.mediated.p<=0.2))
+exp_snp_intrin_df.binary.preSlct <- paste(snp_mediation.binary.preSlct$indv,snp_mediation.binary.preSlct$dv1,snp_mediation.binary.preSlct$dv2) %>% match(paste(exp_snp_intrin_df.binary$Phenotype.exp,exp_snp_intrin_df.binary$SNP, exp_snp_intrin_df.binary$Phenotype.intrin))  %>%
+  exp_snp_intrin_df.binary[.,]
+
+date() 
+mediation_res.binary.final<-NULL
+for (i in 1:nrow(exp_snp_intrin_df.binary.preSlct)) { # nrow(exp_snp_intrin_df.binary)
+#  i<-1
+  cat(paste(i,"\n"))
+  res_i<-lr_bimediation(as.character(exp_snp_intrin_df.binary.preSlct[i,]),
+                        indvDf=phen.dmp, 
+                        dvDf1=ptDS.dmp, 
+                        dvDf2=phen.dmp, 
+                        covDf=phen.dmp, 
+                        covar=c('Age','Sex'),
+                        simN = 1000)
+  
+  mediation_res.binary.final[[i]]<-res_i
+}
+date()
+
+snp_mediation.binary.final <- matrix(unlist(mediation_res.binary.final), ncol = 34, byrow = T) %>% as.data.frame
+colnames(snp_mediation.binary.final)<-names(mediation_res.binary.final[[1]])
+
+if (!dir.exists("15.mediationAnalysis")) {dir.create("15.mediationAnalysis")}
+if (!dir.exists("15.mediationAnalysis/RData")) {dir.create("15.mediationAnalysis/RData")}
+save(snp_mediation.binary.final, file = "15.mediationAnalysis/RData/snp_mediation.binary.final.RData")
+write.table(snp_mediation.binary.final,"15.mediationAnalysis/snp_mediation.binary.final.tsv",
+            sep = "\t", col.names = T, row.names = F, quote = F)
+
+
+# Continuous intrinsic factor
+date() 
+mediation_res.contin<-NULL
+for (i in 1:nrow(exp_snp_intrin_df.contin)) {
+#  i<-2
+  cat(paste(i,"\n"))
+  res_i<-lm_bimediation(as.character(exp_snp_intrin_df.contin[i,]),
+                        indvDf=phen.dmp, 
+                        dvDf1=ptDS.dmp, 
+                        dvDf2=phen.dmp, 
+                        covDf=phen.dmp, 
+                        covar=c('Age','Sex'),
+                        simN = 10)
+  
+  mediation_res.contin[[i]]<-res_i
+}
+date()
+
+snp_mediation.contin <- matrix(unlist(mediation_res.contin), ncol = 34, byrow = T) %>% as.data.frame
+colnames(snp_mediation.contin)<-names(mediation_res.contin[[1]])
+
+if (!dir.exists("15.mediationAnalysis")) {dir.create("15.mediationAnalysis")}
+if (!dir.exists("15.mediationAnalysis/RData")) {dir.create("15.mediationAnalysis/RData")}
+save(snp_mediation.contin, file = "15.mediationAnalysis/RData/snp_mediation.contin.RData")
+write.table(snp_mediation.contin,"15.mediationAnalysis/snp_mediation.contin.tsv",
+            sep = "\t", col.names = T, row.names = F, quote = F)
+
+
+
+snp_mediation.contin.preSlct <- snp_mediation.contin %>% 
+  dplyr::filter( (dir1.ACME.p<=0.2 & dir1.Prop.mediated>0 & dir1.Prop.mediated.p<=0.2) |
+                   (dir2.ACME.p<=0.2 & dir2.Prop.mediated>0 & dir2.Prop.mediated.p<=0.2))
+exp_snp_intrin_df.contin.preSlct <- paste(snp_mediation.contin.preSlct$indv,snp_mediation.contin.preSlct$dv1,snp_mediation.contin.preSlct$dv2) %>% match(paste(exp_snp_intrin_df.contin$Phenotype.exp,exp_snp_intrin_df.contin$SNP, exp_snp_intrin_df.contin$Phenotype.intrin))  %>%
+  exp_snp_intrin_df.contin[.,]
+
+date() 
+mediation_res.contin.final<-NULL
+for (i in 1:nrow(exp_snp_intrin_df.contin.preSlct)) { # nrow(exp_snp_intrin_df.contin)
+#  i<-4
+  cat(paste(i,"\n"))
+  res_i<-lm_bimediation(as.character(exp_snp_intrin_df.contin.preSlct[i,]),
+                        indvDf=phen.dmp, 
+                        dvDf1=ptDS.dmp, 
+                        dvDf2=phen.dmp, 
+                        covDf=phen.dmp, 
+                        covar=c('Age','Sex'),
+                        simN = 1000)
+  
+  mediation_res.contin.final[[i]]<-res_i
+}
+date()
+
+snp_mediation.contin.final <- matrix(unlist(mediation_res.contin.final), ncol = 34, byrow = T) %>% as.data.frame
+colnames(snp_mediation.contin.final)<-names(mediation_res.contin.final[[1]])
+
+if (!dir.exists("15.mediationAnalysis")) {dir.create("15.mediationAnalysis")}
+if (!dir.exists("15.mediationAnalysis/RData")) {dir.create("15.mediationAnalysis/RData")}
+save(snp_mediation.contin.final, file = "15.mediationAnalysis/RData/snp_mediation.contin.final.RData")
+write.table(snp_mediation.contin.final,"15.mediationAnalysis/snp_mediation.contin.final.tsv",
+            sep = "\t", col.names = T, row.names = F, quote = F)
+```
+
+### 2.3 Clean and summary mediation analysis results
+
+```{r 2.3}
+load("15.mediationAnalysis/RData/snp_mediation.contin.final.RData")
+load("15.mediationAnalysis/RData/snp_mediation.binary.final.RData")
+
+snp_mediation <- rbind(snp_mediation.contin.final, snp_mediation.binary.final)
+snp_mediation[,c(5:34)]<-as.data.frame(sapply(snp_mediation[,c(5:34)], as.numeric))
+snp_mediation$dir1.ACME.fdr<-p.adjust(snp_mediation$dir1.ACME.p, method = 'fdr')
+snp_mediation$dir2.ACME.fdr<-p.adjust(snp_mediation$dir2.ACME.p, method = 'fdr')
+
+fdr.cutoff<-0.05
+snp_mediation$MediationDirection <- 'none'
+snp_mediation$MediationDirection[snp_mediation$dir1.ACME.p<fdr.cutoff & 
+                                     snp_mediation$dir1.Prop.mediated.p<0.05 &
+                                     snp_mediation$dir2.ACME.p<fdr.cutoff &
+                                     snp_mediation$dir2.Prop.mediated.p<0.05] <- 'both'
+
+snp_mediation$MediationDirection[snp_mediation$dir1.ACME.p<fdr.cutoff &
+                                     snp_mediation$dir1.Prop.mediated.p<0.05 &
+                                     snp_mediation$dir2.ACME.p>fdr.cutoff] <- 'indv_dv1_dv2'
+
+snp_mediation$MediationDirection[snp_mediation$dir1.ACME.p>fdr.cutoff &
+                                     snp_mediation$dir2.ACME.p<fdr.cutoff &
+                                     snp_mediation$dir2.Prop.mediated.p<0.05] <- 'indv_dv2_dv1'
+
+snp_mediation.sig <- snp_mediation %>% 
+  dplyr::filter( (MediationDirection == "both" &         (dir1.Prop.mediated > 0) & (dir2.Prop.mediated > 0)) |
+                 (MediationDirection == "indv_dv1_dv2" & (dir1.Prop.mediated > 0)) |
+                 (MediationDirection == "indv_dv2_dv1" & (dir2.Prop.mediated > 0)) 
+                 )
+
+
+snp_mediation.sig$dv1 <- snp_mediation.sig$dv1 %>% str_replace_all("X", "")
+snp_mediation.sig.full <- snp_mediation.sig$dv1 %>% str_replace_all("_.*", "") %>% match(speInfo$`Species ID`) %>% speInfo[.,23:31] %>% cbind(.,snp_mediation.sig)
+colnames(snp_mediation.sig.full)[1:7] <- paste("Taxa.", colnames(snp_mediation.sig.full)[1:7], sep = "")
+snp_mediation.sig.full <- snp_mediation.sig.full$dv2 %>% match(phenInfo$UnifiedName) %>% phenInfo[.,c(1,2,3,5,6,7)] %>% cbind(.,snp_mediation.sig.full)
+colnames(snp_mediation.sig.full)[1:6] <- paste("Intrinsic.", colnames(snp_mediation.sig.full)[1:6], sep = "")
+snp_mediation.sig.full <- snp_mediation.sig.full$indv %>% match(phenInfo$UnifiedName) %>% phenInfo[.,c(1,2,3,5,6,7)] %>% cbind(.,snp_mediation.sig.full)
+colnames(snp_mediation.sig.full)[1:6] <- paste("Exposure.", colnames(snp_mediation.sig.full)[1:6], sep = "")
+snp_mediation.sig.full <- snp_mediation.sig.full$dv1 %>% match(snpAnno$V2) %>% snpAnno[.,c(8:13)] %>% cbind(snp_mediation.sig.full, .)
+
+snp_mediation.sig.full <- snp_mediation.sig.full$V8 %>% match(geneAnno.df$ID) %>% geneAnno.df[.,c(3,12)] %>% cbind(snp_mediation.sig.full, .)
+colnames(snp_mediation.sig.full)[58:63] <- c("GeneID", "Strand", "Region", "VariantType", "ImpactLevel", "ImpactClass")
+write.table(snp_mediation.sig.full, "15.mediationAnalysis/snp_mediation.sig.full.tsv", sep = "\t", row.names = F, col.names = T, quote = F)
+```
+
+### 2.4 Visualization
+
+```{r 2.4}
+snp_mediation.sig.dir1 <- snp_mediation.sig.full %>% as.data.frame() %>% dplyr::filter(MediationDirection != "indv_dv2_dv1")
+write.table(snp_mediation.sig.dir1, "15.mediationAnalysis/snp_mediation.sig.dir1.tsv", sep = "\t", row.names = F, col.names = T, quote = F)
+
+snp_mediation.sig.dir1 <- read.table("15.mediationAnalysis/snp_mediation.sig.dir1.tsv", sep = "\t", header = T, quote = "")
+
+snp_mediation.sig.dir1.gene <- snp_mediation.sig.dir1 %>% dplyr::select(indv, GeneID, dv2) %>% unique
+write.table(snp_mediation.sig.dir1.gene, "15.mediationAnalysis/snp_mediation.sig.dir1.gene.tsv", sep = "\t", row.names = F, col.names = T, quote = F)
+
+snp_mediation.sig.dir1.gene$fre<-1
+sankey_colors<-c(wes_palette("Darjeeling1", length(unique(snp_mediation.sig.dir1.gene$dv2)), type = "continuous")) 
+
+pdf("15.mediationAnalysis/age/mediation_dir1.gene.sankey.pdf",width = 7,height = 3.5)
+ggplot(snp_mediation.sig.dir1.gene,aes(axis1 = snp_mediation.sig.dir1.gene$indv, 
+                                  axis2 = snp_mediation.sig.dir1.gene$GeneID, 
+                                  axis3 = snp_mediation.sig.dir1.gene$dv2,
+                                  y= snp_mediation.sig.dir1.gene$fre))+
+  scale_x_discrete(limits = c("Exposure factors", "Microbial genes", "Intrinsic phenotypes")) +
+  geom_alluvium(aes(fill = snp_mediation.sig.dir1.gene$dv2),alpha = .55)+
+  geom_stratum(alpha = 0,color = adjustcolor( "white", alpha.f = 1),size=1.2)+
+  geom_text(stat = "stratum",cex=2,aes(label = after_stat(stratum))) +
+  scale_color_manual(values=sankey_colors)+
+  scale_fill_manual(values=sankey_colors)+
+  theme_minimal()+
+  theme(legend.position="none",
+        axis.text = element_text(size = 10),
+        axis.title = element_blank(),
+        axis.text.y = element_blank(),
+        panel.grid=element_blank())
+dev.off()
+```
+
+## 3 Age-SNV-intrinsic phenotype mediation relationships
+
+### 3.1 Select candidate groups
+
+```{r 3.1}
+ds.dmp <- sampleCohorts$V1[sampleCohorts$V2=="dmp"] %>% match(rownames(age.mediator.ds)) %>% age.mediator.ds[.,]
+phen.dmp     <- sampleCohorts$V1[sampleCohorts$V2=="dmp"] %>% match(rownames(full_phen)) %>% full_phen[.,]
+
+mwas.dmp.age     <- rbind(mwasMeta.cl.dmp.exp, mwasCoh.cl.dmp.exp)
+mwas.dmp.intrin  <- rbind(mwasMeta.cl.dmp.intrin , mwasCoh.cl.dmp.intrin)
+
+mwasMeta.dmp.age    <- meta.qc[meta.qc$SNP %in% age.intrin.snp,] %>% dplyr::filter(Phenotype=="Age") %>% 
+  dplyr::select(SuperClass, Phenotype, SNP, BETA.dmp, P.dmp)
+mwasMeta.dmp.intrin <- meta.qc[meta.qc$SNP %in% age.intrin.snp,] %>% dplyr::filter(SuperClass=="Intrinsic" & (Phenotype != "Age")) %>% 
+  dplyr::select(SuperClass, Phenotype, SNP, BETA.dmp, P.dmp)
+
+mwas.dmp.age.intrin <- dplyr::full_join(mwasMeta.dmp.age, mwasMeta.dmp.intrin, by = "SNP", suffix = c(".age", ".intrin"), relationship = "many-to-many") %>% na.omit()
+age_snp_intrin_df <- mwas.dmp.age.intrin %>% dplyr::select(Phenotype.age, SNP, Phenotype.intrin)
+age_snp_intrin_df.contin <- age_snp_intrin_df %>% dplyr::filter(Phenotype.intrin %in% phenInfo$UnifiedName[phenInfo$ValueType!="Binary"])
+age_snp_intrin_df.binary <- age_snp_intrin_df %>% dplyr::filter(Phenotype.intrin %in% phenInfo$UnifiedName[phenInfo$ValueType=="Binary"])
+```
+
+### 3.2 Mediation analysis
+
+```{r 3.2}
+
+# Binary intrinsic factor
+date() 
+age.mediation_res.binary<-NULL
+for (i in 1:nrow(age_snp_intrin_df.binary)) { # nrow(exp_snp_intrin_df.binary)
+  #  i<-1
+  cat(paste(i,"\n"))
+  res_i<-lr_bimediation(as.character(age_snp_intrin_df.binary[i,]),
+                        indvDf=phen.dmp, 
+                        dvDf1=ds.dmp, 
+                        dvDf2=phen.dmp, 
+                        covDf=phen.dmp, 
+                        covar=c('Sex', 'CleanReadCount'),
+                        simN = 1000)
+  
+  age.mediation_res.binary[[i]]<-res_i
+}
+date()
+
+age.snp_mediation.binary <- matrix(unlist(age.mediation_res.binary), ncol = 34, byrow = T) %>% as.data.frame
+colnames(age.snp_mediation.binary)<-names(age.mediation_res.binary[[1]])
+
+if (!dir.exists("15.mediationAnalysis")) {dir.create("15.mediationAnalysis")}
+if (!dir.exists("15.mediationAnalysis/age/RData")) {dir.create("15.mediationAnalysis/age/RData")}
+save(age.snp_mediation.binary, file = "15.mediationAnalysis/age/RData/age.snp_mediation.binary.RData")
+write.table(age.snp_mediation.binary,"15.mediationAnalysis/age.snp_mediation.binary.tsv",
+            sep = "\t", col.names = T, row.names = F, quote = F)
+
+
+
+# Continuous intrinsic factor
+date() 
+age.mediation_res.contin<-NULL
+for (i in 1:nrow(age_snp_intrin_df.contin)) { # nrow(exp_snp_intrin_df.contin)
+  #  i<-1
+  cat(paste(i,"\n"))
+  res_i<-lm_bimediation(as.character(age_snp_intrin_df.contin[i,]),
+                        indvDf=phen.dmp, 
+                        dvDf1=ds.dmp, 
+                        dvDf2=phen.dmp, 
+                        covDf=phen.dmp, 
+                        covar=c('Sex', 'CleanReadCount'),
+                        simN = 1000)
+  
+  age.mediation_res.contin[[i]]<-res_i
+}
+date()
+
+age.snp_mediation.contin <- matrix(unlist(age.mediation_res.contin), ncol = 34, byrow = T) %>% as.data.frame
+colnames(age.snp_mediation.contin)<-names(age.mediation_res.contin[[1]])
+
+if (!dir.exists("15.mediationAnalysis")) {dir.create("15.mediationAnalysis")}
+if (!dir.exists("15.mediationAnalysis/age/RData")) {dir.create("15.mediationAnalysis/age/RData")}
+save(age.snp_mediation.contin, file = "15.mediationAnalysis/age/RData/age.snp_mediation.contin.RData")
+write.table(age.snp_mediation.contin,"15.mediationAnalysis/age/age.snp_mediation.contin.tsv",
+            sep = "\t", col.names = T, row.names = F, quote = F)
+```
+
+### 3.3 Clean and summary mediation analysis
+
+```{r 3.3}
+load("15.mediationAnalysis/age/RData/age.snp_mediation.binary.RData")
+load("15.mediationAnalysis/age/RData/age.snp_mediation.contin.RData")
+
+age.snp_mediation <- rbind(age.snp_mediation.binary, age.snp_mediation.contin)
+age.snp_mediation[,c(5:34)]<-as.data.frame(sapply(age.snp_mediation[,c(5:34)], as.numeric))
+age.snp_mediation$dir1.ACME.fdr<-p.adjust(age.snp_mediation$dir1.ACME.p, method = 'fdr')
+age.snp_mediation$dir2.ACME.fdr<-p.adjust(age.snp_mediation$dir2.ACME.p, method = 'fdr')
+
+fdr.cutoff<-0.05
+age.snp_mediation$MediationDirection <- 'none'
+age.snp_mediation$MediationDirection[age.snp_mediation$dir1.ACME.p<fdr.cutoff & 
+                                   age.snp_mediation$dir1.Prop.mediated.p<0.05 &
+                                   age.snp_mediation$dir2.ACME.p<fdr.cutoff &
+                                   age.snp_mediation$dir2.Prop.mediated.p<0.05] <- 'both'
+
+age.snp_mediation$MediationDirection[age.snp_mediation$dir1.ACME.p<fdr.cutoff &
+                                   age.snp_mediation$dir1.Prop.mediated.p<0.05 &
+                                   age.snp_mediation$dir2.ACME.p>fdr.cutoff] <- 'indv_dv1_dv2'
+
+age.snp_mediation$MediationDirection[age.snp_mediation$dir1.ACME.p>fdr.cutoff &
+                                   age.snp_mediation$dir2.ACME.p<fdr.cutoff &
+                                   age.snp_mediation$dir2.Prop.mediated.p<0.05] <- 'indv_dv2_dv1'
+
+age.snp_mediation.sig <- age.snp_mediation %>% 
+  dplyr::filter( (MediationDirection == "both" &         (dir1.Prop.mediated > 0) & (dir2.Prop.mediated > 0)) |
+                   (MediationDirection == "indv_dv1_dv2" & (dir1.Prop.mediated > 0)) |
+                   (MediationDirection == "indv_dv2_dv1" & (dir2.Prop.mediated > 0)) 
+  )
+
+
+age.snp_mediation.sig$dv1 <- age.snp_mediation.sig$dv1 %>% str_replace_all("X", "")
+age.snp_mediation.sig.full <- age.snp_mediation.sig$dv1 %>% str_replace_all("_.*", "") %>% match(speInfo$`Species ID`) %>% speInfo[.,23:31] %>% cbind(.,age.snp_mediation.sig)
+colnames(age.snp_mediation.sig.full)[1:7] <- paste("Taxa.", colnames(age.snp_mediation.sig.full)[1:7], sep = "")
+age.snp_mediation.sig.full <- age.snp_mediation.sig.full$dv2 %>% match(phenInfo$UnifiedName) %>% phenInfo[.,c(1,2,3,5,6,7)] %>% cbind(.,age.snp_mediation.sig.full)
+colnames(age.snp_mediation.sig.full)[1:6] <- paste("Intrinsic.", colnames(age.snp_mediation.sig.full)[1:6], sep = "")
+age.snp_mediation.sig.full <- age.snp_mediation.sig.full$indv %>% match(phenInfo$UnifiedName) %>% phenInfo[.,c(1,2,3,5,6,7)] %>% cbind(.,age.snp_mediation.sig.full)
+colnames(age.snp_mediation.sig.full)[1:6] <- paste("Exposure.", colnames(age.snp_mediation.sig.full)[1:6], sep = "")
+age.snp_mediation.sig.full <- age.snp_mediation.sig.full$dv1 %>% match(snpAnno$V2) %>% snpAnno[.,c(8:13)] %>% cbind(age.snp_mediation.sig.full, .)
+
+age.snp_mediation.sig.full <- age.snp_mediation.sig.full$V8 %>% match(geneAnno.df$ID) %>% geneAnno.df[.,c(3,12)] %>% cbind(age.snp_mediation.sig.full, .)
+colnames(age.snp_mediation.sig.full)[58:63] <- c("GeneID", "Strand", "Region", "VariantType", "ImpactLevel", "ImpactClass")
+write.table(age.snp_mediation.sig.full, "15.mediationAnalysis/age/age.snp_mediation.sig.full.tsv", sep = "\t", row.names = F, col.names = T, quote = F)
+```
+
+### 3.4 Visualization
+
+```{r 3.4}
+age.snp_mediation.sig.dir1 <- age.snp_mediation.sig.full %>% as.data.frame() %>% dplyr::filter(MediationDirection != "indv_dv2_dv1" & dv2 != "Height")
+write.table(age.snp_mediation.sig.dir1, "15.mediationAnalysis/age/age.snp_mediation.sig.dir1.tsv", sep = "\t", row.names = F, col.names = T, quote = F)
+
+age.snp_mediation.sig.dir1 <- read.table("15.mediationAnalysis/age/age.snp_mediation.sig.dir1.tsv", sep = "\t", header = T, quote = "")
+
+age.snp_mediation.sig.dir1.gene <- age.snp_mediation.sig.dir1 %>% dplyr::select(indv, GeneID, dv2) %>% unique
+write.table(age.snp_mediation.sig.dir1.gene, "15.mediationAnalysis/age/age.snp_mediation.sig.dir1.gene.tsv", sep = "\t", row.names = F, col.names = T, quote = F)
+
+age.snp_mediation.sig.dir1.gene$fre<-1
+sankey_colors<-c(wes_palette("Darjeeling1", length(unique(age.snp_mediation.sig.dir1.gene$dv2)), type = "continuous")) 
+
+pdf("15.mediationAnalysis/age/age.mediation_dir1.gene.sankey.pdf",width = 7,height = 2.5)
+ggplot(age.snp_mediation.sig.dir1.gene,aes(axis1 = age.snp_mediation.sig.dir1.gene$indv, 
+                                       axis2 = age.snp_mediation.sig.dir1.gene$GeneID, 
+                                       axis3 = age.snp_mediation.sig.dir1.gene$dv2,
+                                       y= age.snp_mediation.sig.dir1.gene$fre))+
+  scale_x_discrete(limits = c("Exposure factors", "Microbial genes", "Intrinsic phenotypes")) +
+  geom_alluvium(aes(fill = age.snp_mediation.sig.dir1.gene$dv2),alpha = .55)+
+  geom_stratum(alpha = 0,color = adjustcolor( "white", alpha.f = 1),size=1.2)+
+  geom_text(stat = "stratum",cex=2,aes(label = after_stat(stratum))) +
+  scale_color_manual(values=sankey_colors)+
+  scale_fill_manual(values=sankey_colors)+
+  theme_minimal()+
+  theme(legend.position="none",
+        axis.text = element_text(size = 10),
+        axis.title = element_blank(),
+        axis.text.y = element_blank(),
+        panel.grid=element_blank())
+dev.off()
+```

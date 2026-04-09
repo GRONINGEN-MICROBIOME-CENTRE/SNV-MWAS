@@ -1,0 +1,444 @@
+---
+title: "Protein strcuture-based analysis"
+author: "Daoming Wang"
+date: "2025/10/01"
+output:
+  html_document: 
+    theme: flatly
+    highlight: espresso
+    toc: true
+    toc_depth: 4
+    toc_float: true
+  word_document: default
+  pdf_document:
+    includes:
+      in_header: header.tex
+      keep_tex: yes
+      latex_engine: xelatex
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+## 1 Preparation
+
+### 1.1 Library
+
+```{r 1.1}
+suppressMessages(source("functions.R"))
+```
+
+### 1.2 Input
+
+```{r 1.2}
+phenInfo<-read.table("01.cleanData/phenInfo/phenInfo.tsv", sep = "\t",header = T, check.names = F)
+meta.EMMAX.metaAnalySig.qc <- fread("11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.tsv",sep = "\t", header = T, check.names = F)
+meta.EMMAX.metaAnalySig.qc.tag <- fread("11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.tag.tsv",sep = "\t", header = T, check.names = F)
+protStruct.raw <- fread("00.rawData/protStruct/updated/meta_snvs_annotated.tsv")
+geneAnno.df <- read_rds("01.cleanData/annotation/geneAnno.df.rds")
+speInfo<-read.table("01.cleanData/speInfo/GT_Pro.909species.info.v2.0.tsv", sep = "\t", header = T, check.names = F)
+alaScan  <- read.csv("00.rawData/protStruct/marR_files/176044447609.csv", sep = ",", header = T, check.names = F)
+bindingAffinity <- read.table("00.rawData/protStruct/BINDING-AFFINITY-FINALE.txt", sep = "\t", header = T, check.names = F)
+```
+
+### 1.3 Clean
+
+```{r 1.3}
+colnames(protStruct.raw)[c(101,120)] <- c("CHR.1", "Annotation.1")
+protStruct.assoc.missense <- protStruct.raw %>% 
+  dplyr::filter(!is.na(Phenotype)) %>%
+  dplyr::filter(Imact=="Missense_variant")
+
+if(!dir.exists("16.protStruct")){dir.create("16.protStruct")}
+write.table(protStruct.assoc.missense, "16.protStruct/protStruct.assoc.missense.tsv", 
+            sep = "\t", row.names = F, col.names = T, quote = F)
+
+protStruct.snv.missense.sim <-
+  protStruct.assoc.missense %>%
+  dplyr::select(SNP,Gene, Annotation, rsa, DTL, DTPPI, database, method, protein_id, evalue, perc_identity) %>%
+  dplyr::filter(!(duplicated(.))) %>%
+  dplyr::filter(!(is.na(rsa) & is.na(DTL) & is.na(DTPPI)))
+
+write.table(protStruct.snv.missense.sim, "16.protStruct/protStruct.snv.missense.sim.tsv", 
+            sep = "\t", row.names = F, col.names = T, quote = F)
+
+protStruct.assoc.missense.sim <-
+  protStruct.assoc.missense %>%
+  dplyr::select(Phenotype,SNP,Gene, Annotation, rsa, DTL, DTPPI, database, method, protein_id, evalue, perc_identity) %>%
+  dplyr::filter(!(duplicated(.))) %>%
+  dplyr::filter(!(is.na(rsa) & is.na(DTL) & is.na(DTPPI)))
+
+write.table(protStruct.assoc.missense.sim, "16.protStruct/protStruct.assoc.missense.sim.tsv", 
+            sep = "\t", row.names = F, col.names = T, quote = F)
+```
+
+## 2 Overview of structural proporties of associated missense SNVs
+
+### 2.1 All associated missense SNVs
+
+```{r 2.1}
+pdf("16.protStruct/missenseSNV_strucProperty_dot.v2.0.pdf",width = 6, height = 6)
+protStruct.snv.missense.sim %>%
+  dplyr::filter(rsa < 1)|>
+  tidyplot(x = DTL, y = DTPPI, colour = rsa) |>
+  add_annotation_rectangle(xmin = -Inf, xmax = 15, ymin = -Inf, ymax = Inf,
+                          color = NA, fill = "#4DBBD5", alpha = 0.1) |>
+  add_annotation_rectangle(xmin = -Inf, xmax = Inf, ymin = -Inf, ymax = 10,
+                          color = NA, fill = "#3C5488", alpha = 0.1) |>
+  add_data_points(alpha = 0.7) |>
+  add_reference_lines(x = 15, y = 10, linetype = "dotdash") +
+  scale_color_gradientn(colours = wes_palette("Zissou1", 100, type = "continuous")) +
+  xlab("DTL (Å)") +
+  ylab("DTPPI (Å)") +
+  xlim(0, 60) +   
+  ylim(0, 50)  
+dev.off()
+
+# How many structrually important SNVs
+length(protStruct.snv.missense.sim$SNP[which(protStruct.snv.missense.sim$DTL<15 | protStruct.snv.missense.sim$DTPPI<10)]) # 752
+length(protStruct.snv.missense.sim$SNP[which(protStruct.snv.missense.sim$DTL<15)]) # 246
+length(protStruct.snv.missense.sim$SNP[which(protStruct.snv.missense.sim$DTPPI<10)]) # 528
+
+# How many structrually important SNVs associated with age
+length(unique(protStruct.assoc.missense$SNP[which(
+  protStruct.assoc.missense$Phenotype=="Age" &
+  (protStruct.assoc.missense$DTL<15 | protStruct.assoc.missense$DTPPI<10)
+  )])) # 165
+
+length(unique(protStruct.assoc.missense$SNP[which(
+  protStruct.assoc.missense$Phenotype=="Age" &
+  (protStruct.assoc.missense$DTL<15)
+  )])) # 54
+
+length(unique(protStruct.assoc.missense$SNP[which(
+  protStruct.assoc.missense$Phenotype=="Age" &
+  (protStruct.assoc.missense$DTPPI<10)
+  )])) # 114
+
+# How many gene with structrually important SNVs associated with age
+length(unique(protStruct.assoc.missense$Gene[which(
+  protStruct.assoc.missense$Phenotype=="Age" &
+  (protStruct.assoc.missense$DTL<15 | protStruct.assoc.missense$DTPPI<10)
+  )])) # 122
+
+
+# Number of phenotypes associated with low DTL or low DTPPI missense SNVs
+length(unique(protStruct.assoc.missense$Phenotype[
+  which(protStruct.assoc.missense$DTL<15 | protStruct.assoc.missense$DTPPI<10)])) # 40
+
+# Number of signals we analyzed for structural properties
+length(unique(paste(protStruct.assoc.missense$Phenotype,protStruct.assoc.missense$TagSnv)[which(!(is.na(protStruct.assoc.missense$rsa) & is.na(protStruct.assoc.missense$DTL) & is.na(protStruct.assoc.missense$DTPPI)))])) # 379
+
+# Number of signals contain low DTL or low DTPPI missense SNVs
+length(unique(paste(protStruct.assoc.missense$Phenotype,protStruct.assoc.missense$TagSnv)[
+  which(protStruct.assoc.missense$DTL<15 | protStruct.assoc.missense$DTPPI<10)])) # 182
+
+# Number of signals contain low DTL missense SNVs
+length(unique(paste(protStruct.assoc.missense$Phenotype,protStruct.assoc.missense$TagSnv)[which(protStruct.assoc.missense$DTL<15)])) # 102
+
+# Number of signals contain low DTPPI missense SNVs
+length(unique(paste(protStruct.assoc.missense$Phenotype,protStruct.assoc.missense$TagSnv)[which(protStruct.assoc.missense$DTPPI<10)])) # 151
+```
+
+### 2.2 Low DTL and low DTPPI missense SNVs
+
+```{r 2.2}
+category_colors <- c(
+  "Anthropology" = "#257CB2",
+  "CurrentExposure" = "#E93E3F",
+  "Diet" = "#4F9F3B",
+  "EarlyLifeExposure" = "#FE8B15",
+  "Metabolite" = "#73489F",
+  "GeographySocioeconomics" = "#A6CEE3",
+  "HealthDisease" = "#F68181",
+  "MedicalMeasurement" = "#A5D981",
+  "MedicationUse" = "#F7F599",
+  "Stool" = "#10aec2"
+)
+phenotype_class_mapping <- setNames(phenInfo$Class, phenInfo$UnifiedName)
+
+# Number of low DTL SNVs for each phenotype
+lowDTL.phen.df <- protStruct.assoc.missense %>%
+  dplyr::filter(protStruct.assoc.missense$DTL < 15) %>%
+  dplyr::select(Phenotype) %>%
+  table %>%
+  as.tibble() %>%
+  dplyr::arrange(desc(n)) %>%
+  dplyr::slice_head(n = 20)
+
+# Convert Phenotype to factor to maintain order
+lowDTL.phen.df$Phenotype <- factor(lowDTL.phen.df$Phenotype, levels = lowDTL.phen.df$Phenotype)
+
+p_DTL <-ggplot(lowDTL.phen.df, aes(x = Phenotype, y = n, fill = n)) +
+  geom_bar(stat = "identity", position = "stack") +
+  scale_y_continuous(expand = c(0,0)) +
+  scale_fill_gradient(low = "grey90", high = "#4DBBD5")+
+  theme_classic() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, 
+                               colour = sapply(levels(lowDTL.phen.df$Phenotype), 
+                                               function(x) category_colors[phenotype_class_mapping[x]])),
+    plot.title = element_text(hjust = 0.5),
+    legend.position = "none"
+  ) +
+  labs(title = NULL,x = NULL,y = "Low DTL missense SNV number"
+  )
+
+# Number of low DTPPI SNVs for each phenotype
+lowDTPPI.phen.df <- protStruct.assoc.missense %>%
+  dplyr::filter(protStruct.assoc.missense$DTPPI < 10) %>%
+  dplyr::select(Phenotype) %>%
+  table %>%
+  as.tibble() %>%
+  dplyr::arrange(desc(n)) %>%
+  dplyr::slice_head(n = 20)
+
+# Convert Phenotype to factor to maintain order
+lowDTPPI.phen.df$Phenotype <- factor(lowDTPPI.phen.df$Phenotype, levels = lowDTPPI.phen.df$Phenotype)
+
+p_DTPPI <- ggplot(lowDTPPI.phen.df, aes(x = Phenotype, y = n, fill = n)) +
+  geom_bar(stat = "identity", position = "stack") +
+  scale_y_continuous(expand = c(0,0)) +
+  scale_fill_gradient(low = "grey90", high = "#3C5488")+
+  theme_classic() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, 
+                               colour = sapply(levels(lowDTPPI.phen.df$Phenotype), 
+                                               function(x) category_colors[phenotype_class_mapping[x]])),
+    plot.title = element_text(hjust = 0.5),
+    legend.position = "none"
+  ) +
+  labs(title = NULL,x = NULL,y = "Low DTPPI missense SNV number"
+  )
+
+pdf("16.protStruct/protStructImportantSNV_barplot.pdf", height = 5, width = 8)
+plot_grid(p_DTL,p_DTPPI, 
+          rel_heights = c(1, 1),align = 'v',
+          #labels = c("E", "F", "G"),
+          ncol = 1,label_size	= 8,vjust = 0)
+dev.off()
+```
+
+## 3 Age-associated missense SNVs in oppA
+
+### 3.1 Extraction of age-associated missense SNVs
+
+```{r 3.1}
+# Minimum DTL and DTPPI of age-associated missense SNVs affected amino acid residuals within each gene
+protStruct.age.gene.dtl <-
+  protStruct.raw %>% 
+  dplyr::filter(!is.na(Phenotype)) %>%
+  dplyr::filter(Imact=="Missense_variant") %>%
+  dplyr::filter(Phenotype=="Age") %>%
+  dplyr::group_by(Phenotype, Gene) %>%
+  dplyr::summarise(min.DTPPI = min(DTPPI, na.rm = T), 
+                   min.DTL = min(DTL, na.rm = T),
+                   lowDTPPI = sum(DTPPI < 10),
+                   lowDTL = sum(DTL < 15),
+                   lowDTPPI.DTL = sum(DTPPI < 10 | DTL < 15, na.rm = T),
+                   N = n())
+
+protStruct.age.gene <-
+  protStruct.raw %>% 
+  dplyr::filter(!is.na(Phenotype)) %>%
+  dplyr::filter(Imact=="Missense_variant") %>%
+  dplyr::filter(Phenotype=="Age") %>%
+  dplyr::group_by(Phenotype, Gene) %>%
+  dplyr::summarise(min.DTPPI = min(DTPPI, na.rm = T), 
+                   min.DTL = min(DTL, na.rm = T),
+                   lowDTPPI = sum(DTPPI < 10),
+                   lowDTL = sum(DTL < 15),
+                   lowDTPPI.DTL = sum(DTPPI < 10 | DTL < 15, na.rm = T),
+                   N = n())
+
+protStruct.age.gene$LowestP <- NA
+for (i in 1:nrow(protStruct.age.gene)) {
+#  i <- 461
+  protStruct.assoc.missense_i <- protStruct.assoc.missense %>%
+    dplyr::filter(Phenotype == "Age", Gene == protStruct.age.gene$Gene[i])
+  protStruct.age.gene$LowestP[i] <- min(protStruct.assoc.missense_i$P.value, na.rm = T)  
+  
+}
+protStruct.age.gene$negLog10LowestP <- -log10(protStruct.age.gene$LowestP)
+
+protStruct.age.gene$min.DTPPI[is.infinite(protStruct.age.gene$min.DTPPI)]<-NA
+protStruct.age.gene$min.DTL[is.infinite(protStruct.age.gene$min.DTL)]<-NA
+protStruct.age.gene$nonImportant <- protStruct.age.gene$N - protStruct.age.gene$lowDTPPI.DTL
+protStruct.age.gene$nonLowDTPPI <- protStruct.age.gene$N - protStruct.age.gene$lowDTPPI
+protStruct.age.gene$nonLowDTL   <- protStruct.age.gene$N - protStruct.age.gene$lowDTL
+protStruct.age.gene$Annotation <- protStruct.age.gene$Gene %>%
+  match(geneAnno.df$ID) %>%
+  geneAnno.df$Product[.]
+protStruct.age.gene$Species <- protStruct.age.gene$Gene %>%
+  str_replace_all("_.*", "") %>%
+  match(speInfo$`Species ID`) %>%
+  speInfo$NameID[.]
+  
+
+write.table(protStruct.age.gene, "16.protStruct/protStruct.age.gene.tsv", 
+            sep = "\t", row.names = F, col.names = T, quote = F)
+```
+
+### 3.2 Visualization
+
+```{r 3.2}
+p_dtl_age <- 
+  protStruct.age.gene %>%
+  dplyr::filter(min.DTL <= 60) %>%
+    ggplot(aes(x = min.DTL, y = negLog10LowestP))+
+    geom_point(aes(size = lowDTL), alpha = 0.7, color = "#4DBBD5")+
+    geom_vline(xintercept = 15, linetype = "dotdash", color = "grey20") +
+#    scale_x_continuous(limits = c(9,60),expand = c(0,0)) +
+    scale_y_continuous(limits = c(9,65),expand = c(0,0)) +
+  #  scale_y_break(breaks = c(65, 194))+
+  #  scale_y_break(breaks = c(200, 295))+
+    xlab("Minimum DTL (Å)")+
+    ylab("-log10(P)") +
+    theme_classic()
+
+p_dtppi_age <- 
+  protStruct.age.gene %>%
+  dplyr::filter(min.DTPPI <= 50) %>%
+    ggplot(aes(x = min.DTPPI, y = negLog10LowestP))+
+    geom_point(aes(size = lowDTPPI), alpha = 0.7, color = "#3C5488")+
+    geom_vline(xintercept = 10, linetype = "dotdash", color = "grey20") +
+#    scale_x_continuous(limits = c(0,50),expand = c(0,0)) +
+    scale_y_continuous(limits = c(9,50),expand = c(0,0)) +
+    scale_fill_npg() +
+  #  scale_y_break(breaks = c(65, 194))+
+  #  scale_y_break(breaks = c(200, 295))+
+    xlab("Minimum DTPPI (Å)")+
+    ylab("-log10(P)") +
+    theme_classic()
+
+pdf("16.protStruct/protStructImportantSnvAge_dotplot.v2.0.pdf", height = 4, width = 10)
+plot_grid(p_dtl_age,p_dtppi_age, 
+          rel_heights = c(1, 1),align = 'hv',
+          #labels = c("E", "F", "G"),
+          ncol = 2,label_size	= 8,vjust = 0)
+dev.off()
+```
+
+## 4 Age-associated missense SNVs in marR
+
+```{r 4}
+library(dplyr)
+library(ggplot2)
+
+alaScan2 <- alaScan %>%
+  dplyr::rename(res_num = `res-number`,
+         ddG     = `mcsm-ppi2-prediction`)
+
+highlight_positions <- c(122, 126, 127, 135, 137)
+
+band_halfwidth <- 0.45
+
+highlight_df <- expand.grid(
+  chain   = unique(alaScan2$chain),
+  res_num = highlight_positions
+) %>%
+  mutate(xmin = res_num - band_halfwidth,
+         xmax = res_num + band_halfwidth,
+         ymin = -Inf, ymax = Inf)
+
+p <- ggplot(alaScan2, aes(x = res_num, y = ddG)) +
+  geom_rect(data = highlight_df,
+            aes(xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax),
+            inherit.aes = FALSE,
+            fill = "#FFF4B2",   
+            alpha = 0.55,       
+            color = NA) +
+  geom_segment(aes(xend = res_num, y = 0, yend = ddG),
+               linewidth = 0.8, color = "grey50") +
+  geom_point(aes(color = ddG), size = 1.5) +
+  scale_color_gradient(
+    low = "#B2182B", high = "#2166AC",
+    name = expression(Delta*Delta*"G (kcal/mol)")
+  ) +
+  facet_wrap(~ chain, ncol = 1, scales = "free_x") +
+  labs(x = "Residue position",
+       y = expression(Delta*Delta*"G (kcal/mol)"),
+       title = "Alanine scanning ΔΔG per residue by chain") +
+  theme_minimal(base_size = 13) +
+  theme(panel.grid.minor = element_blank(),
+        strip.text = element_text(face = "bold"))
+
+pdf("16.protStruct/alaScan.pdf", width = 12, height = 3.5)
+print(p)
+dev.off()
+
+```
+
+## 4 Binding affinity
+
+```{r 4}
+# Fix column names if needed
+colnames(bindingAffinity) <- c("Experiment", "Complex", "DeltaG_prediction", "Average_DeltaG", "SD")
+
+# Convert to numeric
+bindingAffinity$DeltaG_prediction <- as.numeric(bindingAffinity$DeltaG_prediction)
+
+# Prepare data for plotting
+bindingAffinity_plot <- bindingAffinity[!is.na(bindingAffinity$DeltaG_prediction), ]
+
+# Reorder Experiment factor to put WT-GSH and MUT-GSH first
+experiment_order <- c("WT-GSH", "MUT-GSH", 
+                     setdiff(unique(bindingAffinity_plot$Experiment), c("WT-GSH", "MUT-GSH")))
+bindingAffinity_plot$Experiment <- factor(bindingAffinity_plot$Experiment, levels = experiment_order)
+
+# Calculate mean and SD for each experiment
+bindingAffinity_summary <- bindingAffinity_plot %>%
+  dplyr::group_by(Experiment) %>%
+  dplyr::summarise(
+    mean_DeltaG = mean(DeltaG_prediction, na.rm = TRUE),
+    sd_DeltaG = sd(DeltaG_prediction, na.rm = TRUE),
+    n = n(),
+    .groups = 'drop'
+  )
+bindingAffinity_summary$Experiment <- factor(bindingAffinity_summary$Experiment, levels = experiment_order)
+
+# Create custom color mapping with MUT-GSH and WT-GAG colors swapped
+npg_colors <- pal_npg()(length(unique(bindingAffinity_plot$Experiment)))
+names(npg_colors) <- levels(bindingAffinity_plot$Experiment)
+
+# Swap colors for MUT-GSH and WT-GAG
+if("MUT-GSH" %in% names(npg_colors) && "WT-GAG" %in% names(npg_colors)) {
+  mut_gsh_color <- npg_colors["MUT-GSH"]
+  wt_gag_color <- npg_colors["WT-GAG"]
+  npg_colors["MUT-GSH"] <- wt_gag_color
+  npg_colors["WT-GAG"] <- mut_gsh_color
+}
+
+# Create plot with error bars and individual data points
+pdf("16.protStruct/bindingAffinity_by_experiment.pdf", width = 5, height = 3.5)
+ggplot(bindingAffinity_plot, aes(x = Experiment, y = DeltaG_prediction)) +
+  # Individual data points colored by experiment
+  geom_point(aes(colour = Experiment), size = 3, alpha = 0.7, 
+             position = position_jitter(width = 0.2, height = 0)) +
+  # Mean points with error bars (using horizontal line shape)
+  geom_point(data = bindingAffinity_summary, 
+             aes(y = mean_DeltaG, colour = Experiment), 
+             size = 6, shape = 95, stroke = 2) +
+  geom_errorbar(data = bindingAffinity_summary,
+                aes(y = mean_DeltaG, ymin = mean_DeltaG - sd_DeltaG, 
+                    ymax = mean_DeltaG + sd_DeltaG, colour = Experiment),
+                width = 0.1, size = 1) +
+  # Use custom color palette with swapped colors
+  scale_color_manual(values = npg_colors) +
+  labs(title = "Binding Affinity by Experiment",
+       subtitle = "Horizontal lines show mean ± SD, colored dots show individual complexes",
+       x = "Experiment",
+       y = "ΔG prediction (Kcal/mol)") +
+  theme_classic() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    legend.position = "right",
+    plot.title = element_text(hjust = 0.5),
+    plot.subtitle = element_text(hjust = 0.5, size = 10)
+  ) +
+  guides(colour = guide_legend(title = "Experiment", override.aes = list(size = 4, shape = 16)))
+dev.off()
+
+t.test(c(-9.11, -9.54, -8.87, -8.89), c(-9.85, -9.36, -9.1, -9.57), alternative = c("greater")) # p-value = 0.07486
+```

@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+import argparse
+import sys
+from typing import List, Set, Dict
+
+def read_snp_list(snp_file: str) -> Set[str]:
+    """Read SNP list file and return a set of SNPs"""
+    with open(snp_file, 'r') as f:
+        return {line.strip() for line in f if line.strip()}
+
+def read_set_file(set_file: str) -> Dict[str, List[str]]:
+    """Read set file and return a dictionary with set names as keys and SNP lists as values"""
+    sets_dict = {}
+    current_set = None
+    current_snps = []
+    
+    with open(set_file, 'r') as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+                
+            if line == 'END':
+                if current_set:
+                    sets_dict[current_set] = current_snps
+                    current_snps = []
+                current_set = None
+            elif current_set is None:
+                current_set = line
+            else:
+                current_snps.append(line)
+    
+    # Handle the last set if there's no END marker
+    if current_set and current_snps:
+        sets_dict[current_set] = current_snps
+    
+    return sets_dict
+
+def filter_sets(sets_dict: Dict[str, List[str]], snp_set: Set[str], min_snps: int, max_snps: int = None) -> Dict[str, List[str]]:
+    """Filter sets to keep only those containing between min_snps and max_snps SNPs from the SNP list"""
+    filtered_sets = {}
+    
+    for set_name, snps in sets_dict.items():
+        # Find SNPs in the current set that are present in the SNP list
+        matching_snps = [snp for snp in snps if snp in snp_set]
+        matching_count = len(matching_snps)
+        
+        # Check if the set meets both minimum and maximum SNP count requirements
+        if matching_count >= min_snps and (max_snps is None or matching_count <= max_snps):
+            filtered_sets[set_name] = snps
+    
+    return filtered_sets
+
+def write_filtered_sets(filtered_sets: Dict[str, List[str]], output_file: str):
+    """Write filtered sets to output file"""
+    with open(output_file, 'w') as f:
+        for set_name, snps in filtered_sets.items():
+            f.write(f"{set_name}\n")
+            for snp in snps:
+                f.write(f"{snp}\n")
+            f.write("END\n")
+
+def main():
+    parser = argparse.ArgumentParser(description='Filter sets to keep only those containing between N and M SNPs from the SNP list')
+    parser.add_argument('-s', '--snp-file', required=True, help='Path to the SNP list file')
+    parser.add_argument('-i', '--input-file', required=True, help='Path to the input set file')
+    parser.add_argument('-o', '--output-file', required=True, help='Path to the output file')
+    parser.add_argument('-n', '--min-snps', type=int, required=True, help='Minimum number of SNPs from the SNP list required in each set')
+    parser.add_argument('-m', '--max-snps', type=int, help='Maximum number of SNPs from the SNP list allowed in each set (optional)')
+    
+    args = parser.parse_args()
+    
+    # Read SNP list
+    snp_set = read_snp_list(args.snp_file)
+    
+    # Read set file
+    sets_dict = read_set_file(args.input_file)
+    
+    # Filter sets
+    filtered_sets = filter_sets(sets_dict, snp_set, args.min_snps, args.max_snps)
+    
+    # Write results
+    write_filtered_sets(filtered_sets, args.output_file)
+    
+    # Print statistics
+    print(f"Original number of sets: {len(sets_dict)}")
+    print(f"Number of sets after filtering: {len(filtered_sets)}")
+    print(f"Results written to: {args.output_file}")
+
+if __name__ == '__main__':
+    main() 

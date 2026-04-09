@@ -1,0 +1,214 @@
+---
+title: "Prepare MWAS inputs"
+author: "Daoming Wang"
+date: "2023/08/09"
+output:
+  html_document: 
+    theme: flatly
+    highlight: espresso
+    toc: true
+    toc_depth: 4
+    toc_float: true
+  word_document: default
+  pdf_document:
+    includes:
+      in_header: header.tex
+      keep_tex: yes
+      latex_engine: xelatex
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## 1 Preparation
+
+### 1.1 Library
+
+```{r 1.1}
+suppressMessages(source("functions.R"))
+```
+
+### 1.2 Input
+
+```{r 1.2}
+sampleCohorts<-read.table("00.rawData/cohortList/sampleCohorts.id.tsv",header = T)
+samplePaRaw <- read.table("00.rawData/popStruct/all.PC1.tsv",header = T,row.names = "IID")
+
+phenInfoSumm <- read.table("02.phenotype_summary/phenInfoSumm.tsv", sep = "\t", header = T, check.names = F)
+phenCohort <- read.table("01.cleanData/phenInfo/phenCohort.tsv")
+# speciesCohort <- read.table("01.cleanData/speInfo/speciesCohort.tsv")
+
+load("01.cleanData/phenotype/full_phen.RData")
+mbio.all.clr <- readRDS("00.rawData/mbio/mbio.all.clr.rds")
+```
+
+## 2 Clean species presence/absence matrix
+
+```{r 2}
+colnames(samplePaRaw) <- colnames(samplePaRaw) %>% str_replace_all(".Axis.1", "")
+samplePaRaw <-  ifelse(!is.na(samplePaRaw), 1, 0)
+
+samplePa <- data.frame(Cohort = sampleCohorts$Cohort, samplePaRaw)
+samplePa.long <- samplePa %>% pivot_longer(cols = -Cohort, names_to = "Species", values_to = "Presence")
+speciesAvaiNum.long <- samplePa.long %>% group_by(Species, Cohort) %>%
+  dplyr::summarise(N = sum(Presence, na.rm = TRUE))
+speciesAvaiNum <- speciesAvaiNum.long %>% pivot_wider(names_from = Cohort, values_from = N, values_fill = list(count = 0))
+colnames(speciesAvaiNum)[2:10] <- paste("Num.", colnames(speciesAvaiNum)[2:10], sep = "")
+
+speciesAvaiNum$Percent.300OB <- speciesAvaiNum$Num.300OB/sum(sampleCohorts$Cohort=="300OB")
+speciesAvaiNum$Percent.300TZFG <- speciesAvaiNum$Num.300TZFG/sum(sampleCohorts$Cohort=="300TZFG")
+speciesAvaiNum$Percent.500FG_APK <- speciesAvaiNum$Num.500FG_APK/sum(sampleCohorts$Cohort=="500FG_APK")
+speciesAvaiNum$Percent.500FG_FSK <- speciesAvaiNum$Num.500FG_FSK/sum(sampleCohorts$Cohort=="500FG_FSK")
+speciesAvaiNum$Percent.DMP <- speciesAvaiNum$Num.DMP/sum(sampleCohorts$Cohort=="DMP")
+speciesAvaiNum$Percent.IBD <- speciesAvaiNum$Num.IBD/sum(sampleCohorts$Cohort=="IBD")
+speciesAvaiNum$Percent.LLD1 <- speciesAvaiNum$Num.LLD1/sum(sampleCohorts$Cohort=="LLD1")
+speciesAvaiNum$Percent.LLD2_APK <- speciesAvaiNum$Num.LLD2_APK/sum(sampleCohorts$Cohort=="LLD2_APK")
+speciesAvaiNum$Percent.LLD2_FSK <- speciesAvaiNum$Num.LLD2_FSK/sum(sampleCohorts$Cohort=="LLD2_FSK")
+speciesAvaiNum.avail <- speciesAvaiNum[,11:19] > 0.1
+colnames(speciesAvaiNum.avail) <-colnames(speciesAvaiNum.avail) %>% str_replace_all("Percent", "Availability")
+speciesAvaiNum <- cbind(speciesAvaiNum, speciesAvaiNum.avail)
+
+# speciesAvaiNum$UseInGwas <- (speciesAvaiNum$Availability.DMP | 
+#                              ((speciesAvaiNum$Availability.LLD1 +  
+#                                  speciesAvaiNum$Availability.300OB + 
+#                                  speciesAvaiNum$Availability.500FG_FSK + 
+#                                  speciesAvaiNum$Availability.LLD2_FSK +
+#                                  speciesAvaiNum$Availability.IBD +
+#                                  speciesAvaiNum$Availability.300TZFG) >= 2))
+
+speciesAvaiNum$UseInGwas <- (speciesAvaiNum$Availability.DMP | 
+                             ((speciesAvaiNum$Availability.LLD1 +  
+                                 speciesAvaiNum$Availability.300OB + 
+                                 speciesAvaiNum$Availability.500FG_FSK + 
+                                 speciesAvaiNum$Availability.IBD +
+                                 speciesAvaiNum$Availability.300TZFG) >= 2))
+
+species.gwas <- speciesAvaiNum$Species[speciesAvaiNum$UseInGwas] %>% str_replace_all("X.", "")
+
+if(!dir.exists("06.MWAS_preparation")){dir.create("06.MWAS_preparation")}
+write.table(species.gwas, "06.MWAS_preparation/species.gwas.list",row.names = F, col.names = F, quote = F)
+
+species.cohort.gwas <- speciesAvaiNum %>% dplyr::filter(UseInGwas==T) %>%
+  dplyr::select("Species",starts_with("Availability")) %>%
+  pivot_longer(2:10,names_to = "Cohort", values_to = "Availability") %>%
+  dplyr::filter(Availability == T) %>%
+  dplyr::select(Species, Cohort)
+species.cohort.gwas$Species <- species.cohort.gwas$Species %>% str_replace_all("X.", "")
+species.cohort.gwas$Cohort <- species.cohort.gwas$Cohort %>% str_replace_all("Availability.", "") %>% tolower() 
+write.table(species.cohort.gwas, "06.MWAS_preparation/species.cohort.gwas.v2.list",sep = "\t",row.names = F, col.names = F, quote = F)
+```
+
+## 3 Phenotype tables
+
+### 3.1 GCTA phenotype table
+
+```{r 3.1}
+full_phen.gcta <- cbind(full_phen, mbio.all.clr)
+
+write.table(full_phen.gcta,"01.cleanData/phenotype/full_phen.gcta.tsv",sep = "\t",quote = F)
+save(full_phen.gcta, file = "01.cleanData/phenotype/full_phen.gcta.RData")
+```
+
+### 3.2 EMMAX phenotype table
+EMMAX uses 1/2 encoded binary phenotypes instead of 0/1 encoding in the original phenotype table, therefore we re-encoded the phenotype for EMMAX.
+
+```{r 3.2}
+full_phen.emmax <- full_phen.gcta
+
+for (i in 1:ncol(full_phen.emmax)) {
+#  i<-1
+  phenType_i <- phenInfoSumm$ValueType[match(colnames(full_phen.emmax)[i], phenInfoSumm$UnifiedName)]
+  if( (!is.na(phenType_i))&(phenType_i == "Binary")) {
+    full_phen.emmax[,i][full_phen.emmax[,i]==1] <- 2
+    full_phen.emmax[,i][full_phen.emmax[,i]==0] <- 1
+  }
+}
+
+write.table(full_phen.emmax,"01.cleanData/phenotype/full_phen.emmax.tsv",sep = "\t",quote = F)
+save(full_phen.emmax, file = "01.cleanData/phenotype/full_phen.emmax.RData")
+```
+
+### 3.3 Regenie phenotype table
+
+```{r 3.3}
+full_phen.regenie <- data.frame(FID = rownames(full_phen),
+                                IID = rownames(full_phen),
+                                full_phen.gcta)
+
+write.table(full_phen.regenie,"01.cleanData/phenotype/full_phen.regenie.tsv",sep = "\t",row.names = F,quote = F)
+save(full_phen.regenie, file = "01.cleanData/phenotype/full_phen.regenie.RData")
+```
+
+
+## 4 Prepare SNV-MWAS parameters
+
+```{r 4, eval=FALSE}
+covarList<-c("Age", "Sex","CleanReadCount")
+
+cohortSpePhen <- left_join(phenCohort, species.cohort.gwas, by = c("V2" = "Cohort"))
+colnames(cohortSpePhen) <- c("UnifiedName", "Cohort", "SpeciesId")
+mwasParaEmmax<-as.data.frame(matrix(NA, nrow = nrow(cohortSpePhen), ncol = 8))
+colnames(mwasParaEmmax) <- c("Cohort", "Phenotype", "Species", "Covar", "Qcovar", "regeniePar","Runtime", "Status")
+
+for (i in 1:nrow(cohortSpePhen)) {
+#  i <- 1# 489
+  mwasParaEmmax$Cohort[i]    <- cohortSpePhen$Cohort[i]
+  mwasParaEmmax$Phenotype[i] <- cohortSpePhen$UnifiedName[i]
+  mwasParaEmmax$Species[i]   <- cohortSpePhen$SpeciesId[i]
+  
+  if(mwasParaEmmax$Phenotype[i] %in% covarList){
+    covarList_tmp  <- covarList[-match(mwasParaEmmax$Phenotype[i], covarList)] 
+    covarList_type <- covarList_tmp %>% match(phenInfoSumm$UnifiedName) %>% phenInfoSumm$ValueType[.]
+    covar          <- covarList_tmp[covarList_type=="Binary" | covarList_type=="Category"] %>% paste(collapse = ",")
+    qcovar         <- covarList_tmp[covarList_type=="Continuous" | covarList_type=="Order"]%>% paste(collapse = ",")
+    
+    qcovar <- c(paste("X", mwasParaEmmax$Species[i], sep = ""),qcovar) %>% paste(collapse = ",")
+    
+    if(covar  == ""){covar  <- "None"}
+    if(qcovar == ""){qcovar <- "None"}
+
+    mwasParaEmmax$Covar[i]  <- covar
+    mwasParaEmmax$Qcovar[i] <- qcovar
+  }else{
+    covarList_tmp  <- covarList
+    covarList_type <- covarList_tmp %>% match(phenInfoSumm$UnifiedName) %>% phenInfoSumm$ValueType[.]
+    covar          <- covarList_tmp[covarList_type=="Binary" | covarList_type=="Category"] %>% paste(collapse = ",")
+    qcovar         <- covarList_tmp[covarList_type=="Continuous" | covarList_type=="Order"]%>% paste(collapse = ",")
+    
+    qcovar <- c(paste("X", mwasParaEmmax$Species[i], sep = ""),qcovar) %>% paste(collapse = ",")
+    
+    if(covar==""){covar   <- "None"}
+    if(qcovar==""){qcovar <- "None"}
+
+    mwasParaEmmax$Covar[i]  <- covar
+    mwasParaEmmax$Qcovar[i] <- qcovar
+  }
+  
+  if(mwasParaEmmax$Cohort[i] == "dmp"){
+    mwasParaEmmax$Runtime[i] <- "20:00:00"
+  }else{
+    mwasParaEmmax$Runtime[i] <- "5:00:00"
+  }
+  
+  phen_type_i <- mwasParaEmmax$Phenotype[i] %>% match(phenInfoSumm$UnifiedName) %>% phenInfoSumm$ValueType[.]
+  if(phen_type_i=="Binary"){
+    mwasParaEmmax$regeniePar[i] == "--bt"
+  }else{
+    mwasParaEmmax$regeniePar[i] == "--qt"
+  }
+  mwasParaEmmax$Status <- "To be submitted"
+}
+
+mwasParaEmmax$regeniePar <- ifelse(phenInfoSumm$ValueType[match(mwasParaEmmax$Phenotype, phenInfoSumm$UnifiedName)]=="Binary",
+                                   "--bt", "--qt")
+mwasParaEmmax.covar <- ifelse(mwasParaEmmax$Covar=="None", "", paste(mwasParaEmmax$Covar,",",sep = ""))
+mwasParaEmmax$covarColList <- paste(mwasParaEmmax.covar, mwasParaEmmax$Qcovar, sep = "")
+mwasParaEmmax <- mwasParaEmmax[,c(1:6,9,7,8)]
+
+
+if(!dir.exists("06.MWAS_preparation")){dir.create("06.MWAS_preparation")}
+write.table(mwasParaEmmax, "06.MWAS_preparation/mwasPara.tsv",
+            sep = "\t", row.names = F, col.names = F, quote = F)
+```
+

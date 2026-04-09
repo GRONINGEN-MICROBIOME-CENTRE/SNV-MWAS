@@ -1,0 +1,1171 @@
+---
+title: "SNV-MWAS result quality control"
+author: "Daoming Wang"
+date: "2025/02/26"
+output:
+  html_document: 
+    theme: flatly
+    highlight: espresso
+    toc: true
+    toc_depth: 4
+    toc_float: true
+  word_document: default
+  pdf_document:
+    includes:
+      in_header: header.tex
+      keep_tex: yes
+      latex_engine: xelatex
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## 1 Preparation
+
+### 1.1 Library
+
+```{r 1.1}
+suppressMessages(source("functions.R"))
+```
+
+### 1.2 Input
+
+```{r 1.2}
+meta.EMMAX.metaAnalySig <- fread("00.rawData/mwas/s06.mergeMetaSumm.res/EMMAX/meta/meta.EMMAX.metaAnalySig.mwas.full", sep = "\t",header = T)
+clump.res <- fread("00.rawData/mwas/clump/clumps.tsv", sep = "\t", header = T)
+EMMAX.perm.res <- fread("00.rawData/mwas/perm/all.perm.tsv", sep = "\t", header = T) %>% dplyr::filter(Tool=="EMMAX") 
+speAbunAssoc.meta <- fread("07.speAbunAssoc/speAbunAssoc.meta.tsv", sep = "\t", header = T)
+spe.mwas.list <- read.table("00.rawData/speInfo/species.gwas.list", sep = "\t", header = F)
+
+phenInfo<-read.table("01.cleanData/phenInfo/phenInfo.tsv", sep = "\t",header = T, check.names = F)
+speInfo<-read.table("01.cleanData/speInfo/GT_Pro.909species.info.v2.0.tsv", sep = "\t", header = T, check.names = F)
+
+geneAnno.df <- read_rds("01.cleanData/annotation/geneAnno.df.rds")
+snvAnno.us.dts.df  <- read.table("03.genotypeSummary/snpAnno.UpstreamSnv.DistanceToStart.tsv")
+susie.df <- read.table("00.rawData/fineMapping/susie.tsv", sep = "\t", header = T)
+snvAnno <- read_rds("00.rawData/snpAnno/snpAnno.rds")
+```
+
+## 2 Clean table
+
+### 2.1 Clean clumping and permutation test results
+
+```{r 2.1}
+colnames(clump.res) <- c("File", "CHR", "POS", "TagSnv", "TagSnvP", "TOTAL", "NONSIG", "S0.05", "S0.01", "S0.001", "S0.0001", "S.speciesWide", "S.studyWide", "SP2.Snv")
+clumpFile           <- clump.res$File %>% str_replace_all(".*/", "") %>% str_replace_all(".clumps", "")
+clump.res$Cohort    <- sapply(strsplit(clumpFile, "__"), function(x) x[1])
+clump.res$Species   <- sapply(strsplit(clumpFile, "__"), function(x) x[2])
+clump.res$Phenotype <- sapply(strsplit(clumpFile, "__"), function(x) x[3])
+clump.res$Tool      <- sapply(strsplit(clumpFile, "__"), function(x) x[4])
+EMMAX.clump.res <- clump.res %>% dplyr::filter(Tool == "EMMAX")
+EMMAX.clump.df <- data.frame(
+  TagSnv = EMMAX.clump.res$TagSnv,
+  Tool = EMMAX.clump.res$Tool,
+  Study = EMMAX.clump.res$Cohort,
+  Phenotype = EMMAX.clump.res$Phenotype,
+  Species = EMMAX.clump.res$Species,
+  Snv = paste(EMMAX.clump.res$TagSnv, ",", EMMAX.clump.res$SP2.Snv, sep = "")
+) %>% tidyr::separate_rows(Snv, sep = ",")
+EMMAX.clump.df.key <- paste(EMMAX.clump.df$Tool, EMMAX.clump.df$Study, EMMAX.clump.df$Phenotype, EMMAX.clump.df$Snv)
+
+EMMAX.perm.res.wide<- EMMAX.perm.res %>% pivot_wider(names_from = "Study", values_from = "Perm.P")
+EMMAX.perm.res.wide$PermSigN <- rowSums(EMMAX.perm.res.wide[,6:11]<0.05, na.rm = T)
+```
+
+### 2.2 Clean meta-analysis results
+
+```{r 2.2}
+# Merge clumping results
+meta.EMMAX.metaAnalySig.key <- paste("EMMAX","meta", meta.EMMAX.metaAnalySig$Phenotype, meta.EMMAX.metaAnalySig$SNP)
+meta.EMMAX.metaAnalySig$TagSnv <- meta.EMMAX.metaAnalySig.key %>% match(EMMAX.clump.df.key) %>% EMMAX.clump.df$TagSnv[.]
+meta.EMMAX.metaAnalySig<- meta.EMMAX.metaAnalySig %>% dplyr::filter(!is.na(TagSnv))
+meta.EMMAX.metaAnalySig.tag.key <- paste("EMMAX", "meta", meta.EMMAX.metaAnalySig$Phenotype, meta.EMMAX.metaAnalySig$TagSnv)
+meta.EMMAX.metaAnalySig$key <- meta.EMMAX.metaAnalySig.tag.key
+
+# Merge permutation test results
+EMMAX.perm.meta.key <- paste(EMMAX.perm.res.wide$Tool,"meta", EMMAX.perm.res.wide$Phenotype, EMMAX.perm.res.wide$SNP)
+meta.EMMAX.metaAnalySig$Perm_nominal_sig_cohort_N <- meta.EMMAX.metaAnalySig.tag.key %>% match(EMMAX.perm.meta.key) %>% EMMAX.perm.res.wide$PermSigN[.]
+meta.EMMAX.metaAnalySig <- meta.EMMAX.metaAnalySig %>% dplyr::filter(!is.na(Perm_nominal_sig_cohort_N))
+
+speAbunAssoc.meta.df <- paste(meta.EMMAX.metaAnalySig$Phenotype,meta.EMMAX.metaAnalySig$Species) %>%
+  match(paste(speAbunAssoc.meta$Phenotype, speAbunAssoc.meta$Species)) %>%
+  speAbunAssoc.meta[.,c(3,4,5,13)]
+meta.EMMAX.metaAnalySig.full <- data.frame(meta.EMMAX.metaAnalySig, speAbunAssoc.meta.df)
+meta.EMMAX.metaAnalySig.full$SpeAbunAssoc <- ifelse(meta.EMMAX.metaAnalySig.full$meta_fdr<0.05, TRUE, FALSE)
+
+# Final result table
+meta.EMMAX.metaAnalySig.qc <- meta.EMMAX.metaAnalySig.full %>% dplyr::filter(Perm_nominal_sig_cohort_N>=2) %>% dplyr::arrange(P.value)
+
+# Add extra information
+meta.EMMAX.metaAnalySig.qc <- data.frame(
+  speInfo[match(meta.EMMAX.metaAnalySig.qc$CHR, speInfo$`Species ID`),23:31],
+  phenInfo[match(meta.EMMAX.metaAnalySig.qc$Phenotype, phenInfo$UnifiedName),c(1:3,5)],
+  meta.EMMAX.metaAnalySig.qc)
+meta.EMMAX.metaAnalySig.qc <- data.frame(
+  meta.EMMAX.metaAnalySig.qc,
+  geneAnno.df[match(meta.EMMAX.metaAnalySig.qc$Gene, geneAnno.df$ID), 4:12]
+  )
+
+meta.EMMAX.metaAnalySig.qc$FunctionStatus <- ifelse( 
+  meta.EMMAX.metaAnalySig.qc$Annotation!="hypothetical protein",
+  "Known protein",
+  ifelse(meta.EMMAX.metaAnalySig.qc$Imact=="Non_protein_coding",
+         "Not protein",
+         "Unknown protein")
+  )
+
+# Add power
+# calculate the phenotype variance explained by SNP:
+studyWideSigP<- 5.42E-11
+MAF <- meta.EMMAX.metaAnalySig.qc$AF2
+MAF[MAF>0.5] <- 1-MAF[MAF>0.5]
+
+meta.qc.power <- NULL
+
+for (i in 1:nrow(meta.EMMAX.metaAnalySig.qc)) {
+#  i <- 1
+#  cat(i,"\n")
+  pve_i   <- pheno_var_explained(meta.EMMAX.metaAnalySig.qc$Effect[i], meta.EMMAX.metaAnalySig.qc$StdErr[i], meta.EMMAX.metaAnalySig.qc$OBS_CT[i], MAF[i])
+  res_i   <- genpwr::power.calc.linear(N = meta.EMMAX.metaAnalySig.qc$OBS_CT[i], MAF = MAF[i], R2 = pve_i, sd_y = 1, Alpha = studyWideSigP,
+                                       True.Model = "Additive", Test.Model = "Additive")
+  power_i <- res_i[1, ncol(res_i)]
+  meta.qc.power[i] <- power_i
+}
+meta.EMMAX.metaAnalySig.qc$Power <- meta.qc.power
+meta.EMMAX.metaAnalySig.qc$PIP <-
+  meta.EMMAX.metaAnalySig.qc$key %>% 
+  match(paste("EMMAX", "meta", susie.df$Phenotype, susie.df$SNP)) %>%
+  susie.df$PIP[.]
+
+meta.EMMAX.metaAnalySig.qc$PutativeTrueEffectSnv <- NA
+meta.EMMAX.metaAnalySig.qc$PutativeTrueEffectSnv[is.na(meta.EMMAX.metaAnalySig.qc$PIP)] <- TRUE
+meta.EMMAX.metaAnalySig.qc$PutativeTrueEffectSnv[meta.EMMAX.metaAnalySig.qc$PIP>0.8] <- TRUE
+meta.EMMAX.metaAnalySig.qc$PutativeTrueEffectSnv[is.na(meta.EMMAX.metaAnalySig.qc$PutativeTrueEffectSnv)] <- FALSE
+
+meta.EMMAX.metaAnalySig.qc.tag <- meta.EMMAX.metaAnalySig.qc %>% dplyr::filter(SNP==TagSnv)
+
+meta.EMMAX.metaAnalySig.qc.list <- unique(meta.EMMAX.metaAnalySig.qc$SNP)
+meta.EMMAX.metaAnalySig.qc.tag.list <- unique(meta.EMMAX.metaAnalySig.qc.tag$SNP)
+
+if(!dir.exists("11.MWAS_summ")){dir.create("11.MWAS_summ")}
+write.table(meta.EMMAX.metaAnalySig.qc, "11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.tsv",
+            sep = "\t", row.names = F, col.names = T, quote = F)
+write.table(meta.EMMAX.metaAnalySig.qc.tag, "11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.tag.tsv",
+            sep = "\t", row.names = F, col.names = T, quote = F)
+write.table(meta.EMMAX.metaAnalySig.qc.list, "11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.list.tsv",
+            sep = "\t", row.names = F, col.names = F, quote = F)
+write.table(meta.EMMAX.metaAnalySig.qc.tag.list, "11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.tag.list.tsv",
+            sep = "\t", row.names = F, col.names = F, quote = F)
+
+```
+
+## 3 Summary signals
+
+### 3.1 SNV association overview
+
+```{r 3.1}
+meta.EMMAX.metaAnalySig.qc <- fread("11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.tsv",sep = "\t", header = T, check.names = F)
+meta.EMMAX.metaAnalySig.qc.tag <- fread("11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.tag.tsv",sep = "\t", header = T, check.names = F)
+
+# Associated phenotype number
+length(unique(meta.EMMAX.metaAnalySig.qc.tag$Phenotype)) # 69
+
+# Associated SNV number
+length(unique(meta.EMMAX.metaAnalySig.qc$SNP)) # 39663
+
+# Associated species number
+length(unique(meta.EMMAX.metaAnalySig.qc$CHR)) # 101
+
+# Number of SNVs with PIP > 0.8
+meta.EMMAX.metaAnalySig.qc$SNP[meta.EMMAX.metaAnalySig.qc$PutativeTrueEffectSnv==T] %>% unique %>% length # 13,198
+
+# Age signal number
+sum(meta.EMMAX.metaAnalySig.qc.tag$Phenotype=="Age") # 99
+
+# Number of SNVs associated with Age
+length(unique(meta.EMMAX.metaAnalySig.qc$SNP[meta.EMMAX.metaAnalySig.qc$Phenotype=="Age"])) # 8117
+
+# Number of species associated with Age
+length(unique(meta.EMMAX.metaAnalySig.qc$NameID[meta.EMMAX.metaAnalySig.qc$Phenotype=="Age"])) # 42
+
+# Number of independent signals containing missense SNV
+meta.EMMAX.metaAnalySig.qc.impact <- 
+meta.EMMAX.metaAnalySig.qc %>% 
+  dplyr::select(Phenotype, TagSnv, Imact) %>%
+  add_column(Value = 1) %>%
+  .[!duplicated(.),]%>%
+  pivot_wider(names_from = Imact, values_from = Value)
+sum(meta.EMMAX.metaAnalySig.qc.impact$Missense_variant, na.rm = T) # 482
+
+meta.EMMAX.metaAnalySig.qc$FunctionStatus[meta.EMMAX.metaAnalySig.qc$Imact=="Non_protein_coding"] <- "Not protein"
+p_pie_1 <- simple_pie(meta.EMMAX.metaAnalySig.qc$Nominal_sig_cohort_N, mycol = pal_material("blue")(6)[c(2,3,5,6)])
+p_pie_2 <- simple_pie(meta.EMMAX.metaAnalySig.qc$SpeAbunAssoc, mycol = c("#ef498b","#346c9c"))
+p_pie_3 <- simple_pie(meta.EMMAX.metaAnalySig.qc$Imact,mycol = c("#3C5488","#71361d", "#E64B35", "#00A087"))
+p_pie_4 <- simple_pie(meta.EMMAX.metaAnalySig.qc$FunctionStatus, mycol = c("#0eb0c9", "#d2b116", "#8076a3"))
+p_pie_5 <- simple_pie(meta.EMMAX.metaAnalySig.qc.tag$SpeAbunAssoc, mycol = c("#ef498b","#346c9c"))
+
+pdf("11.MWAS_summ/meta.snvAssoc.overview.pie.v2.0.pdf", height = 15, width = 10)
+plot_grid(p_pie_1,p_pie_2, p_pie_3,p_pie_4,p_pie_5,
+          rel_widths = c(1, 1, 1, 1),align = 'hv',
+          #labels = c("E", "F", "G"),
+          ncol = 2,label_size	= 8,vjust = 0)
+dev.off()
+
+p_bar_1 <- meta.EMMAX.metaAnalySig.qc %>%
+  dplyr::count(Nominal_sig_cohort_N) %>%
+  dplyr::mutate(
+    Proportion = n / sum(n),
+    Category = factor(Nominal_sig_cohort_N)) %>%
+  ggplot(aes(x = "Nominal_sig_cohort_N", y = Proportion, fill = Category))+
+    geom_col()+
+  scale_fill_manual(
+    breaks = c(2,3,4,5),
+    values = pal_material("blue")(6)[c(2,3,5,6)])+
+  theme_minimal()+
+  theme(legend.position = "none")
+
+p_bar_2 <- meta.EMMAX.metaAnalySig.qc %>%
+  dplyr::count(SpeAbunAssoc) %>%
+  dplyr::mutate(
+    Proportion = n / sum(n),
+    Category = factor(SpeAbunAssoc)) %>%
+  ggplot(aes(x = "SpeAbunAssoc", y = Proportion, fill = Category))+
+  geom_col()+
+  scale_fill_manual(
+    breaks = c(TRUE, FALSE),
+    values = c("#ef498b","#346c9c"))+
+  theme_minimal()+
+  theme(legend.position = "none")
+
+p_bar_3 <- meta.EMMAX.metaAnalySig.qc %>%
+  dplyr::count(Imact) %>%
+  dplyr::mutate(
+    Proportion = n / sum(n),
+    Category = factor(Imact)) %>%
+  ggplot(aes(x = "Imact", y = Proportion, fill = Category))+
+  geom_col()+
+  scale_fill_manual(
+    breaks = c("Missense_variant", "Non_protein_coding", "Start_or_stop_codon", "Synonymous_variant"),
+    values = c("#3C5488","#71361d", "#E64B35", "#00A087"))+
+  theme_minimal()+
+  theme(legend.position = "none")
+
+
+p_bar_4 <- meta.EMMAX.metaAnalySig.qc %>%
+  dplyr::count(FunctionStatus) %>%
+  dplyr::mutate(
+    Proportion = n / sum(n),
+    Category = factor(FunctionStatus)) %>%
+  ggplot(aes(x = "FunctionStatus", y = Proportion, fill = Category))+
+  geom_col()+
+  scale_fill_manual(
+    breaks = c("Unknown protein", "Not protein", "Known protein"),
+    values = c("#0eb0c9", "#d2b116", "#8076a3"))+
+  theme_minimal()+
+  theme(legend.position = "none")
+
+pdf("11.MWAS_summ/meta.snvAssoc.overview.bar.v2.0.pdf", height = 5, width = 10)
+plot_grid(p_bar_1,p_bar_2, p_bar_3,p_bar_4,
+          rel_widths = c(1, 1, 1, 1),align = 'hv',
+          #labels = c("E", "F", "G"),
+          ncol = 4,label_size	= 8,vjust = 0)
+dev.off()
+
+# Comparison of ratio of each SNV impact category of each phenotype and all phenotypes between associated SNVs and all SNVs
+# Calculate impact category ratios for each phenotype
+impact_ratio_by_phenotype <- meta.EMMAX.metaAnalySig.qc %>%
+  dplyr::group_by(Phenotype, Imact) %>%
+  dplyr::summarise(Count = n(), .groups = 'drop') %>%
+  dplyr::group_by(Phenotype) %>%
+  dplyr::mutate(Total = sum(Count),
+                Ratio = Count / Total) %>%
+  dplyr::ungroup()
+
+# Calculate impact category ratios for all phenotypes combined
+impact_ratio_all_phenotypes <- meta.EMMAX.metaAnalySig.qc %>%
+  dplyr::group_by(Imact) %>%
+  dplyr::summarise(Count = n(), .groups = 'drop') %>%
+  dplyr::mutate(Total = sum(Count),
+                Ratio = Count / Total,
+                Phenotype = "All Phenotypes") %>%
+  dplyr::select(Phenotype, Imact, Count, Total, Ratio)
+
+# Load background SNV data (all SNVs regardless of association)
+snvAnno <- read.table("00.rawData/snpAnno/CDS.intergenic.other.reformat.full.max.tsv", 
+                      sep = "\t", header = FALSE, check.names = FALSE)
+# V13 column contains the impact type
+background_impact_counts <- table(snvAnno$V13) %>% as.data.frame()
+colnames(background_impact_counts) <- c("Imact", "Count")
+background_impact_counts$Total <- sum(background_impact_counts$Count)
+background_impact_counts$Ratio <- background_impact_counts$Count / background_impact_counts$Total
+background_impact_counts$Phenotype <- "Background SNVs"
+
+# Combine all results
+impact_ratio.long <- rbind(
+  background_impact_counts %>% dplyr::select(Phenotype, Imact, Count, Total, Ratio),
+  impact_ratio_all_phenotypes %>% dplyr::select(Phenotype, Imact, Count, Total, Ratio),
+  impact_ratio_by_phenotype %>% dplyr::select(Phenotype, Imact, Count, Total, Ratio)
+) %>%
+  dplyr::mutate(
+    Phenotype = factor(Phenotype, 
+                      levels = c("Background SNVs", "All Phenotypes", 
+                               sort(unique(impact_ratio_by_phenotype$Phenotype))))
+  ) %>%
+  dplyr::arrange(Phenotype, Imact)
+
+# Rename columns for clarity
+colnames(impact_ratio.long) <- c("Phenotype", "Impact Category", "SNV Count", "Total SNVs", "Ratio")
+view(impact_ratio.long)
+# Save the results
+write.table(impact_ratio.long, "11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.impact.ratio.long.tsv", 
+            sep = "\t", row.names = FALSE, col.names = TRUE, quote = FALSE)
+
+# Create wide format with ratios
+impact_ratio.wide.ratio <- impact_ratio.long %>%
+  dplyr::select(Phenotype, `Impact Category`, Ratio) %>%
+  pivot_wider(names_from = `Impact Category`, values_from = Ratio, names_prefix = "Ratio_")
+
+# Create wide format with counts
+impact_ratio.wide.count <- impact_ratio.long %>%
+  dplyr::select(Phenotype, `Impact Category`, `SNV Count`) %>%
+  pivot_wider(names_from = `Impact Category`, values_from = `SNV Count`, names_prefix = "Count_")
+
+# Combine wide formats with total counts
+impact_ratio.wide <- impact_ratio.wide.ratio %>%
+  dplyr::left_join(impact_ratio.wide.count, by = "Phenotype") %>%
+  dplyr::left_join(
+    impact_ratio.long %>% 
+      dplyr::select(Phenotype, `Total SNVs`) %>% 
+      dplyr::distinct(), 
+    by = "Phenotype"
+  ) %>%
+  dplyr::mutate(
+    Phenotype = factor(Phenotype, 
+                      levels = c("Background SNVs", "All Phenotypes", 
+                               sort(unique(impact_ratio_by_phenotype$Phenotype))))
+  ) %>%
+  dplyr::arrange(Phenotype) %>%
+  # Replace NA values with 0
+  dplyr::mutate(across(starts_with("Ratio_"), ~ifelse(is.na(.), 0, .))) %>%
+  dplyr::mutate(across(starts_with("Count_"), ~ifelse(is.na(.), 0, .)))
+
+view(impact_ratio.wide)
+write.table(impact_ratio.wide, "11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.impact.ratio.wide.tsv", 
+            sep = "\t", row.names = FALSE, col.names = TRUE, quote = FALSE)
+
+# Statistic test: if the ratio of missense variant + start/stop codon variant in associated SNVs of each phenotype is significantly higher than the ratio of all background SNVs
+# Get background ratios for high-impact variants
+background_high_impact_ratio <- background_impact_counts %>%
+  dplyr::filter(Imact %in% c("Missense_variant", "Start_or_stop_codon")) %>%
+  dplyr::summarise(high_impact_ratio = sum(Ratio)) %>%
+  dplyr::pull(high_impact_ratio)
+
+# Perform chi-square test for each phenotype
+impact_ratio.wide.test <- impact_ratio.wide %>%
+  dplyr::rowwise() %>%
+  dplyr::mutate(
+    # Calculate observed counts for high-impact variants
+    observed_high_impact = Count_Missense_variant + Count_Start_or_stop_codon,
+    observed_other = `Total SNVs` - observed_high_impact,
+    
+    # Calculate expected counts based on background distribution
+    expected_high_impact = `Total SNVs` * background_high_impact_ratio,
+    expected_other = `Total SNVs` * (1 - background_high_impact_ratio),
+    
+    # Perform chi-square test (skip for Background SNVs)
+    p_value = ifelse(Phenotype == "Background SNVs", 
+                     1,  # Set p-value to 1 for background
+                     tryCatch({
+                       chisq.test(
+                         c(observed_high_impact, observed_other),
+                         p = c(background_high_impact_ratio, 1 - background_high_impact_ratio)
+                       )$p.value
+                     }, error = function(e) NA)),
+    
+    # Determine enrichment direction
+    enrichment_direction = case_when(
+      Phenotype == "Background SNVs" ~ "Reference",
+      is.na(p_value) ~ "Test failed",
+      p_value >= 0.05 ~ "Not significant",
+      observed_high_impact/`Total SNVs` > background_high_impact_ratio ~ "Enriched",
+      observed_high_impact/`Total SNVs` < background_high_impact_ratio ~ "Depleted",
+      TRUE ~ "Equal"
+    )
+  ) %>%
+  dplyr::ungroup()
+
+view(impact_ratio.wide.test)
+write.table(impact_ratio.wide.test, "11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.impact.ratio.wide.test.tsv", 
+            sep = "\t", row.names = FALSE, col.names = TRUE, quote = FALSE)
+
+# Create stacked bar plot for impact category ratios
+# Prepare data for plotting - simplified approach
+# View all data including Background SNVs
+# View only phenotypes with valid statistical tests (excluding Background SNVs)
+plot_data <- impact_ratio.wide.test %>% dplyr::filter(!is.na(p_value) & `Total SNVs` > 10)
+head(plot_data)
+
+# Create stacked bar plot for impact category ratios
+# Get Background SNVs and All Phenotypes from plot_data first
+ref_data <- plot_data %>%
+  dplyr::filter(Phenotype %in% c("Background SNVs", "All Phenotypes"))
+
+# Sort other phenotypes by high-impact ratio
+other_data <- plot_data %>%
+  dplyr::filter(!Phenotype %in% c("Background SNVs", "All Phenotypes")) %>%
+  dplyr::arrange(desc(observed_high_impact / `Total SNVs`))
+
+# Combine data: Background SNVs, All Phenotypes, then sorted phenotypes
+plot_data_combined <- rbind(ref_data, other_data) %>%
+  dplyr::mutate(
+    Phenotype = factor(Phenotype, levels = Phenotype)
+  )
+
+# Convert to long format
+plot_data_long <- plot_data_combined %>%
+  tidyr::pivot_longer(
+    cols = c(Ratio_Missense_variant, Ratio_Start_or_stop_codon, 
+             Ratio_Synonymous_variant, Ratio_Non_protein_coding),
+    names_to = "Impact_Category",
+    values_to = "Ratio"
+  ) %>%
+  dplyr::mutate(
+    Impact_Category = factor(Impact_Category,
+                            levels = c("Ratio_Non_protein_coding", "Ratio_Synonymous_variant",
+                                     "Ratio_Missense_variant", "Ratio_Start_or_stop_codon"),
+                            labels = c("Non_protein_coding", "Synonymous_variant",
+                                     "Missense_variant", "Start_or_stop_codon"))
+  )
+
+# Get reference line value
+reference_line <- impact_ratio.wide %>%
+  dplyr::filter(Phenotype == "Background SNVs") %>%
+  dplyr::mutate(high_impact_ratio = Ratio_Missense_variant + Ratio_Start_or_stop_codon) %>%
+  dplyr::pull(high_impact_ratio)
+
+# Create annotation data
+ref_annotation <- plot_data %>%
+  dplyr::filter(Phenotype %in% c("Background SNVs", "All Phenotypes")) %>%
+  dplyr::mutate(
+    annotation = "",
+    annotation_color = "black"
+  )
+
+phenotype_annotation <- plot_data %>%
+  dplyr::filter(!Phenotype %in% c("Background SNVs", "All Phenotypes")) %>%
+  dplyr::arrange(desc(observed_high_impact / `Total SNVs`)) %>%
+  dplyr::mutate(
+    annotation = case_when(
+      enrichment_direction == "Enriched" ~ "+",
+      enrichment_direction == "Depleted" ~ "-",
+      TRUE ~ ""
+    ),
+    annotation_color = case_when(
+      enrichment_direction == "Enriched" ~ "red",
+      enrichment_direction == "Depleted" ~ "blue",
+      TRUE ~ "black"
+    )
+  )
+
+annotation_data <- rbind(ref_annotation, phenotype_annotation) %>%
+  dplyr::mutate(
+    Phenotype = factor(Phenotype, levels = plot_data_combined$Phenotype)
+  )
+p_impact_ratio <- ggplot(plot_data_long, aes(x = Phenotype, y = Ratio, fill = Impact_Category)) +
+  geom_bar(stat = "identity", position = "stack") +
+  
+  # Add reference line
+  geom_hline(yintercept = reference_line, linetype = "dashed", color = "red", size = 0.8) +
+  
+  # Add significance annotations
+  geom_text(data = annotation_data, 
+            aes(x = Phenotype, y = 1.02, label = annotation, color = annotation_color),
+            size = 4, fontface = "bold", inherit.aes = FALSE) +
+  
+  # Customize colors
+  scale_fill_manual(
+    name = "Impact Category",
+    values = c("Non_protein_coding" = "#71361d",
+               "Synonymous_variant" = "#3C5488", 
+               "Missense_variant" = "#00A087", 
+               "Start_or_stop_codon" = "#E64B35")
+  ) +
+  
+  # Customize annotation colors
+  scale_color_identity() +
+  
+  # Customize theme
+  theme_classic() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 10),
+    axis.text.y = element_text(size = 10),
+    axis.title.x = element_text(size = 12),
+    axis.title.y = element_text(size = 12),
+    legend.position = "right",
+    legend.title = element_text(size = 11),
+    legend.text = element_text(size = 10),
+    plot.title = element_text(size = 14, hjust = 0.5),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank()
+  ) +
+  
+  # Labels
+  labs(
+    title = "SNV Impact Category Distribution by Phenotype",
+    x = "Phenotype",
+    y = "Proportion",
+    caption = paste("Reference line: Background SNVs high-impact ratio =", round(reference_line, 3))
+  ) +
+  
+  # Y-axis limits to accommodate annotations
+  scale_y_continuous(expand = c(0, 0), limits = c(0, 1.05))
+
+# Save the plot
+pdf("11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.impact.ratio.stacked.barplot.pdf", 
+    width = 12.8, height = 5)
+print(p_impact_ratio)
+dev.off()
+
+```
+
+### 3.2 Independent signal number
+
+```{r 2}
+meta.EMMAX.metaAnalySig.qc.tag.count <- as.data.frame(table(meta.EMMAX.metaAnalySig.qc.tag$Phenotype,meta.EMMAX.metaAnalySig.qc.tag$SpeAbunAssoc))
+colnames(meta.EMMAX.metaAnalySig.qc.tag.count) <- c("Phenotype", "SpeAbunAssoc", "Number")
+
+# Define category color mapping
+category_colors <- c(
+  "Anthropology" = "#257CB2",
+  "CurrentExposure" = "#E93E3F",
+  "Diet" = "#4F9F3B",
+  "EarlyLifeExposure" = "#FE8B15",
+  "Metabolite" = "#73489F",
+  "GeographySocioeconomics" = "#A6CEE3",
+  "HealthDisease" = "#F68181",
+  "MedicalMeasurement" = "#A5D981",
+  "MedicationUse" = "#F7F599",
+  "Stool" = "#10aec2"
+)
+
+# Create mapping between Phenotype and Class
+phenotype_class_mapping <- setNames(phenInfo$Class, phenInfo$UnifiedName)
+
+# Ensure SpeAbunAssoc is logical
+meta.EMMAX.metaAnalySig.qc.tag.count$SpeAbunAssoc <- as.logical(meta.EMMAX.metaAnalySig.qc.tag.count$SpeAbunAssoc)
+
+# Sort Phenotypes by total Number
+df_sorted <- meta.EMMAX.metaAnalySig.qc.tag.count %>%
+  dplyr::group_by(Phenotype) %>%
+  dplyr::summarise(total = sum(Number)) %>%
+  dplyr::arrange(desc(total))
+
+# Convert Phenotype to factor to maintain order
+meta.EMMAX.metaAnalySig.qc.tag.count$Phenotype <- factor(meta.EMMAX.metaAnalySig.qc.tag.count$Phenotype, 
+                                                         levels = df_sorted$Phenotype)
+
+# Create bar plot
+p <- ggplot(meta.EMMAX.metaAnalySig.qc.tag.count, aes(x = Phenotype, y = Number, fill = SpeAbunAssoc)) +
+  geom_bar(stat = "identity", position = "stack") +
+  scale_fill_manual(values = c("FALSE" = "#ef498b", "TRUE" = "#346c9c")) +
+  scale_y_continuous(expand = c(0,0)) +
+  theme_classic() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, 
+                               colour = sapply(levels(meta.EMMAX.metaAnalySig.qc.tag.count$Phenotype), 
+                                               function(x) category_colors[phenotype_class_mapping[x]])),
+    plot.title = element_text(hjust = 0.5),
+    legend.position = "top"
+  ) +
+  labs(title = NULL,x = NULL,y = "Signal number",
+       fill = "SpeAbunAssoc"
+  )
+
+# Print the plot
+pdf("11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.tag.count.barplot.pdf",width = 12.8,height = 5)
+print(p)
+dev.off()
+```
+
+### 3.3 Associations supported by both Dutch and Tanzania cohorts
+
+```{r 3.3}
+meta.EMMAX.metaAnalySig.qc.nltzfg <- meta.EMMAX.metaAnalySig.qc %>%
+  dplyr::filter(!is.na(P.300tzfg)) %>% 
+  dplyr::filter(P.300tzfg < 0.05) 
+# How many signals can be supported by both Dutch and Tanzania cohorts
+paste(meta.EMMAX.metaAnalySig.qc.nltzfg$Phenotype, meta.EMMAX.metaAnalySig.qc.nltzfg$TagSnv) %>% unique %>% length # 161
+
+# How many phenoytpes contain signals that can be supported by both Dutch and Tanzania cohorts?
+meta.EMMAX.metaAnalySig.qc.nltzfg$Phenotype %>% unique %>% length # 8
+
+# Create heatmap showing associations between species and phenotypes
+# Create a binary matrix for associations (1 = association exists, 0 = no association)
+heatmap_data <- meta.EMMAX.metaAnalySig.qc.nltzfg %>%
+  dplyr::select(Species, Phenotype) %>%
+  dplyr::distinct() %>%
+  dplyr::mutate(Association = 1) %>%
+  tidyr::pivot_wider(
+    names_from = Phenotype, 
+    values_from = Association, 
+    values_fill = 0
+  ) %>%
+  as.data.frame()
+
+# Set row names to species names
+rownames(heatmap_data) <- heatmap_data$Species
+heatmap_data <- heatmap_data[, -1]  # Remove the Species column
+
+# Create the heatmap using ComplexHeatmap
+library(ComplexHeatmap)
+
+# Define color palette
+heatmap_colors <- c("white", "#3C5488")
+
+# Create annotation for phenotypes (color by class)
+phenotype_annotation <- data.frame(
+  Class = phenInfo$Class[match(colnames(heatmap_data), phenInfo$UnifiedName)]
+)
+rownames(phenotype_annotation) <- colnames(heatmap_data)
+
+# Define colors for phenotype classes
+class_colors <- c(
+  "Anthropology" = "#257CB2",
+  "CurrentExposure" = "#E93E3F", 
+  "Diet" = "#4F9F3B",
+  "EarlyLifeExposure" = "#FE8B15",
+  "Metabolite" = "#73489F",
+  "GeographySocioeconomics" = "#A6CEE3",
+  "HealthDisease" = "#F68181",
+  "MedicalMeasurement" = "#A5D981",
+  "MedicationUse" = "#F7F599",
+  "Stool" = "#10aec2"
+)
+
+# Create column annotation
+col_anno <- HeatmapAnnotation(
+  Class = phenotype_annotation$Class,
+  col = list(Class = class_colors),
+  annotation_name_side = "left",
+  annotation_name_gp = gpar(fontsize = 10)
+)
+
+# Create the heatmap
+p <- Heatmap(
+  heatmap_data,
+  col = heatmap_colors,
+  cluster_rows = FALSE,
+  cluster_columns = FALSE,
+  top_annotation = col_anno,
+  show_row_names = TRUE,
+  show_column_names = TRUE,
+  row_names_gp = gpar(fontsize = 8),
+  column_names_gp = gpar(fontsize = 10),
+  column_names_rot = 45,
+  column_names_side = "bottom",
+  heatmap_legend_param = list(
+    title = "Association",
+    at = c(0, 1),
+    labels = c("No", "Yes")
+  ),
+  name = "Association",
+  rect_gp = gpar(col = "grey90", lwd = 0.5)
+)
+
+# Save the heatmap
+pdf("11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.nltzfg.heatmap.pdf", width = 6.5, height = 7)
+draw(p)
+dev.off()
+
+# Print summary statistics
+cat("Number of species with associations:", nrow(heatmap_data), "\n")
+cat("Number of phenotypes with associations:", ncol(heatmap_data), "\n")
+cat("Total number of associations:", sum(heatmap_data), "\n")
+```
+
+### 3.4 Fine-mapping result summary
+
+```{r 3.4}
+meta.EMMAX.metaAnalySig.qc.fmdf <- meta.EMMAX.metaAnalySig.qc %>% dplyr::select(Phenotype, SNP, PIP, IsTagSnv, TagSnv,Imact,PutativeTrueEffectSnv)
+
+meta.EMMAX.metaAnalySig.qc.fm.count <- as.data.frame(table(meta.EMMAX.metaAnalySig.qc$Phenotype,meta.EMMAX.metaAnalySig.qc$PutativeTrueEffectSnv)) %>% dplyr::filter(Var2 == "TRUE" & Freq > 0) %>% dplyr::select(Var1, Freq)
+colnames(meta.EMMAX.metaAnalySig.qc.fm.count) <- c("Phenotype", "Number")
+
+# Define category color mapping
+category_colors <- c(
+  "Anthropology" = "#257CB2",
+  "CurrentExposure" = "#E93E3F",
+  "Diet" = "#4F9F3B",
+  "EarlyLifeExposure" = "#FE8B15",
+  "Metabolite" = "#73489F",
+  "GeographySocioeconomics" = "#A6CEE3",
+  "HealthDisease" = "#F68181",
+  "MedicalMeasurement" = "#A5D981",
+  "MedicationUse" = "#F7F599",
+  "Stool" = "#10aec2"
+)
+
+# Create mapping between Phenotype and Class
+phenotype_class_mapping <- setNames(phenInfo$Class, phenInfo$UnifiedName)
+
+# Sort Phenotypes by total Number
+df_sorted <- meta.EMMAX.metaAnalySig.qc.fm.count %>%
+  dplyr::group_by(Phenotype) %>%
+  dplyr::arrange(desc(Number))
+
+# Convert Phenotype to factor to maintain order
+meta.EMMAX.metaAnalySig.qc.fm.count$Phenotype <- factor(meta.EMMAX.metaAnalySig.qc.fm.count$Phenotype, 
+                                                         levels = df_sorted$Phenotype)
+
+# Create bar plot
+p <- ggplot(meta.EMMAX.metaAnalySig.qc.fm.count, aes(x = Phenotype, y = Number, fill = Number)) +
+  geom_bar(stat = "identity", position = "stack") +
+  scale_y_continuous(expand = c(0,0)) +
+  scale_fill_gradient(low = "grey90", high = "#3C5488B2")+
+  theme_classic() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, 
+                               colour = sapply(levels(meta.EMMAX.metaAnalySig.qc.fm.count$Phenotype), 
+                                               function(x) category_colors[phenotype_class_mapping[x]])),
+    plot.title = element_text(hjust = 0.5),
+    legend.position = "none"
+  ) +
+  labs(title = NULL,x = NULL,y = "SNV number")
+
+# Print the plot
+pdf("11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.fm.count.barplot.pdf",width = 12.8,height = 5)
+print(p)
+dev.off()
+```
+
+## 4 3D Manhattan plot
+
+```{r 4}
+phenInfo.sort<-phenInfo[order(phenInfo$SuperClass, phenInfo$Class, phenInfo$SubClass), ]
+phenInfo.sort <- phenInfo.sort[(phenInfo.sort$UnifiedName %in% unique(meta.EMMAX.metaAnalySig.qc$Phenotype)), ]
+phenInfo.sort$phenOrder<-c(1:nrow(phenInfo.sort))
+
+speInfo.sort<-speInfo[order(speInfo$Kingdom ,speInfo$Phylum, speInfo$Class, speInfo$Order, speInfo$Family, speInfo$Genus, speInfo$Species),]
+speInfo.sort$CumLen<-cumsum(as.numeric(speInfo.sort$`Reference Genome Size`)) %>% .[-length(.)] %>% c(0,.)
+
+gwasSig<-meta.EMMAX.metaAnalySig.qc[,c("Phenotype", "CHR", "BP", "SNP", "P.value")]
+gwasSig$BP<-as.numeric(gwasSig$BP)
+colnames(gwasSig)<-c("Phenotype", "Chr", "Pos", "SNP", "P")
+gwasSig$Chr<-as.numeric(gwasSig$Chr)
+gwasSig$Pos<-as.numeric(gwasSig$Pos)
+gwasSig$neglog10_P<- -log10(gwasSig$P)
+
+
+gwasSig$phenOrder <- match(gwasSig$Phenotype, phenInfo.sort$UnifiedName) %>% phenInfo.sort$phenOrder[.]
+gwasSig$Class<- match(gwasSig$Phenotype, phenInfo.sort$UnifiedName) %>% phenInfo.sort$Class[.]
+gwasSig$Order<- match(gwasSig$Chr, speInfo.sort$`Species ID`) %>% speInfo.sort$Order[.]
+gwasSig$CumLen<- match(gwasSig$Chr, speInfo.sort$`Species ID`) %>% speInfo.sort$CumLen[.]
+gwasSig$GeneralPos<-gwasSig$CumLen+gwasSig$Pos
+
+gwasSig<-na.omit(gwasSig)
+
+gwasSig$Color[gwasSig$Class=="Anthropology"]<-"#257CB2"
+gwasSig$Color[gwasSig$Class=="CurrentExposure"]<-"#E93E3F"
+gwasSig$Color[gwasSig$Class=="Diet"]<-"#4F9F3B"
+gwasSig$Color[gwasSig$Class=="EarlyLifeExposure"]<-"#FE8B15"
+gwasSig$Color[gwasSig$Class=="Stool"]<-"#10aec2"
+gwasSig$Color[gwasSig$Class=="GeographySocioeconomics"]<-"#A6CEE3"
+gwasSig$Color[gwasSig$Class=="HealthDisease"]<-"#F68181"
+gwasSig$Color[gwasSig$Class=="MedicalMeasurement"]<-"#A5D981"
+gwasSig$Color[gwasSig$Class=="MedicationUse"]<-"#F7F599"
+gwasSig$Color[gwasSig$Class=="Metabolite"]<-"#73489F"
+
+
+gwasSig$Color<-factor(gwasSig$Color)
+studyWideLog10P <- -log10(5.42E-11)
+min.log10p <- min(-log10(gwasSig$P))
+max.log10p <- max(-log10(gwasSig$P))
+
+pdf("11.MWAS_summ/EMMAX.3D.manhattan.pdf")
+scatter3D(gwasSig$GeneralPos, gwasSig$phenOrder, gwasSig$neglog10_P,
+          xlim = c(0, sum(speInfo$`Reference Genome Size`)),ylim = c(0,nrow(phenInfo.sort)),zlim = c(min.log10p, max.log10p),
+          bty = "b",theta = 45, phi = 20,ticktype = "detailed",nticks = 6,
+          colvar = as.integer(gwasSig$Color),
+          col = as.character(levels(gwasSig$Color)),colkey = T,
+          pch = 19, cex = 0.2,alpha = 0.5,
+          xlab = "Microbial SNVs",
+          ylab ="Phenotypes", zlab = "-log10(P)")
+
+y.CurrentExposure <- max(phenInfo.sort$phenOrder[phenInfo.sort$Class=="CurrentExposure"])+0.5
+# adjustcolor("#E93E3F",alpha.f = 0.1)
+rect3D(x0 = 0, y0 = 0, z0 = min.log10p+0, 
+       x1 = sum(speInfo$`Reference Genome Size`), y1 = y.CurrentExposure, 
+       border = "white", col = "#E93E3F", alpha=0.5,colkey = F,
+       xlim = c(0,sum(speInfo$`Reference Genome Size`)),zlim = c(studyWideLog10P, max.log10p),
+       lwd = 0.01, phi = 20, add = T)
+
+y.Diet <- max(phenInfo.sort$phenOrder[phenInfo.sort$Class=="Diet"])+0.5
+rect3D(x0 = 0, y0 = y.CurrentExposure, z0 = min.log10p+0, 
+       x1 = sum(speInfo$`Reference Genome Size`), y1 = y.Diet, 
+       border = "white", col ="#4F9F3B", alpha=0.1,colkey = F,
+       xlim = c(0,sum(speInfo$`Reference Genome Size`)),zlim = c(studyWideLog10P, max.log10p),
+       lwd = 0.01, phi = 20, add = T)
+
+y.MedicationUse <- max(phenInfo.sort$phenOrder[phenInfo.sort$Class=="MedicationUse"])+0.5
+rect3D(x0 = 0, y0 = y.Diet, z0 = min.log10p+0, 
+       x1 = sum(speInfo$`Reference Genome Size`), y1 = y.MedicationUse, 
+       border = "white", col ="#F7F599", alpha=0.1,colkey = F,
+       xlim = c(0,sum(speInfo$`Reference Genome Size`)),zlim = c(studyWideLog10P, max.log10p),
+       lwd = 0.01, phi = 20, add = T)
+
+y.Anthropology <- max(phenInfo.sort$phenOrder[phenInfo.sort$Class=="Anthropology"])+0.5
+rect3D(x0 = 0, y0 = y.MedicationUse, z0 = min.log10p+0, 
+       x1 = sum(speInfo$`Reference Genome Size`), y1 = y.Anthropology, 
+       border = "white", col ="#257CB2", alpha=0.1,colkey = F,
+       xlim = c(0,sum(speInfo$`Reference Genome Size`)),zlim = c(studyWideLog10P, max.log10p),
+       lwd = 0.01, phi = 20, add = T)
+
+y.HealthDisease <- max(phenInfo.sort$phenOrder[phenInfo.sort$Class=="HealthDisease"])+0.5
+rect3D(x0 = 0, y0 = y.Anthropology, z0 = min.log10p+0, 
+       x1 = sum(speInfo$`Reference Genome Size`), y1 = y.HealthDisease, 
+       border = "white", col ="#F68181", alpha=0.1,colkey = F,
+       xlim = c(0,sum(speInfo$`Reference Genome Size`)),zlim = c(studyWideLog10P, max.log10p),
+       lwd = 0.01, phi = 20, add = T)
+
+y.MedicalMeasurement <- max(phenInfo.sort$phenOrder[phenInfo.sort$Class=="MedicalMeasurement"])+0.5
+rect3D(x0 = 0, y0 = y.HealthDisease, z0 = min.log10p+0, 
+       x1 = sum(speInfo$`Reference Genome Size`), y1 = y.MedicalMeasurement, 
+       border = "white", col ="#A5D981", alpha=0.1,colkey = F,
+       xlim = c(0,sum(speInfo$`Reference Genome Size`)),zlim = c(studyWideLog10P, max.log10p),
+       lwd = 0.01, phi = 20, add = T)
+
+y.Metabolite <- max(phenInfo.sort$phenOrder[phenInfo.sort$Class=="Metabolite"])+0.5
+rect3D(x0 = 0, y0 = y.MedicalMeasurement, z0 = min.log10p+0, 
+       x1 = sum(speInfo$`Reference Genome Size`), y1 = y.Metabolite, 
+       border = "white", col ="#73489F", alpha=0.1,colkey = F,
+       xlim = c(0,sum(speInfo$`Reference Genome Size`)),zlim = c(studyWideLog10P, max.log10p),
+       lwd = 0.01, phi = 20, add = T)
+
+y.Stool <- max(phenInfo.sort$phenOrder[phenInfo.sort$Class=="Stool"])+0.5
+rect3D(x0 = 0, y0 = y.Metabolite, z0 =min.log10p+0, 
+       x1 = sum(speInfo$`Reference Genome Size`), y1 = y.Stool, 
+       border = "white", col ="#10aec2", alpha=0.1,colkey = F,
+       xlim = c(0,sum(speInfo$`Reference Genome Size`)),zlim = c(studyWideLog10P, max.log10p),
+       lwd = 0.01, phi = 20, add = T)
+
+#for (i in unique(speInfo.sort$Phylum)) {
+#  segments3D(x0 = max(speInfo.sort$CumLen[speInfo.sort$Phylum==i]), y0 = 0, z0 =min.log10p+0, 
+#             x1 = max(speInfo.sort$CumLen[speInfo.sort$Phylum==i]), y1 = 69, z1 =min.log10p+0,lty = "dashed", lwd = 0.5, add = T)
+#}
+dev.off()
+```
+
+
+## 5 Shared signals
+
+### 5.1 Shared independent signal number between phenotypes
+
+```{r 5.1}
+phen.sig <- df_sorted$Phenotype %>% as.character()
+
+meta.EMMAX.metaAnalySig.qc.sharedSignal.long <- matrix(NA, nrow = length(phen.sig)*(length(phen.sig)-1)/2, ncol = 7) %>% as.data.frame()
+colnames(meta.EMMAX.metaAnalySig.qc.sharedSignal.long) <- 
+  c("Phenotype1", "Phenotype2", "IndependentSignalNumber1","IndependentSignalNumber2","SharedIndependentSignalNumber", "JaccardIndex", "SharedTagSnvs")
+`%ni%` <- Negate(`%in%`)
+k <- 1
+for (i in 1:(length(phen.sig)-1) ) {
+#  i <- 1
+  for (j in (i+1):length(phen.sig) ) {
+#    j <- 3
+    meta.EMMAX.metaAnalySig.qc_i <- meta.EMMAX.metaAnalySig.qc %>% dplyr::filter(Phenotype==phen.sig[i])
+    meta.EMMAX.metaAnalySig.qc_j <- meta.EMMAX.metaAnalySig.qc %>% dplyr::filter(Phenotype==phen.sig[j])
+    snp.inter_ij <- intersect(meta.EMMAX.metaAnalySig.qc_i$SNP, meta.EMMAX.metaAnalySig.qc_j$SNP)
+    tagSnp.inter_ij_1 <- snp.inter_ij %>% match(meta.EMMAX.metaAnalySig.qc_i$SNP) %>% meta.EMMAX.metaAnalySig.qc_i$TagSnv[.] %>% unique()
+    tagSnp.inter_ij_2 <- snp.inter_ij %>% match(meta.EMMAX.metaAnalySig.qc_j$SNP) %>% meta.EMMAX.metaAnalySig.qc_j$TagSnv[.] %>% unique()
+    tagSnp.inter_ij   <- c(tagSnp.inter_ij_1, tagSnp.inter_ij_2) %>% unique()
+    meta.EMMAX.metaAnalySig.qc.sharedSignal.long$SharedTagSnvs[k] <- paste(sort(tagSnp.inter_ij), collapse = ",")
+    
+    tagSnp.spe_i    <- unique(meta.EMMAX.metaAnalySig.qc_i$TagSnv)[unique(meta.EMMAX.metaAnalySig.qc_i$TagSnv)%ni%tagSnp.inter_ij]
+    tagSnp.spe_j    <- unique(meta.EMMAX.metaAnalySig.qc_j$TagSnv)[unique(meta.EMMAX.metaAnalySig.qc_j$TagSnv)%ni%tagSnp.inter_ij]
+    
+    meta.EMMAX.metaAnalySig.qc.sharedSignal.long$Phenotype1[k] <- phen.sig[i]
+    meta.EMMAX.metaAnalySig.qc.sharedSignal.long$Phenotype2[k] <- phen.sig[j]
+    meta.EMMAX.metaAnalySig.qc.sharedSignal.long$IndependentSignalNumber1[k] <- length(unique(meta.EMMAX.metaAnalySig.qc_i$TagSnv))
+    meta.EMMAX.metaAnalySig.qc.sharedSignal.long$IndependentSignalNumber2[k] <- length(unique(meta.EMMAX.metaAnalySig.qc_j$TagSnv))
+                                                                        
+    # How many independent signals of phenotype i can be found for phenotype j (Number)
+    meta.EMMAX.metaAnalySig.qc.sharedSignal.long$SharedIndependentSignalNumber[k] <- length(tagSnp.inter_ij)
+    
+    # How many independent signals of phenotype i can be found for phenotype j (Proportion)
+    meta.EMMAX.metaAnalySig.qc.sharedSignal.long$JaccardIndex[k] <- 
+      length(tagSnp.inter_ij)/(length(tagSnp.inter_ij) + length(tagSnp.spe_i) + length(tagSnp.spe_j))
+    k <- k +1
+  }
+}
+
+
+meta.EMMAX.metaAnalySig.qc.sharedSignal.long$Phenotype2SuperClass <-
+  meta.EMMAX.metaAnalySig.qc.sharedSignal.long$Phenotype2 %>%
+  match(phenInfo$UnifiedName) %>%
+  phenInfo$SuperClass[.]
+
+write.table(meta.EMMAX.metaAnalySig.qc.sharedSignal.long, "11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.sharedSignal.long.tsv", sep = "\t", row.names = F, col.names = T, quote = F)
+
+# Number of phenotype shared at least one signals with others
+meta.EMMAX.metaAnalySig.qc.sharedSignal.long %>% dplyr::filter(SharedIndependentSignalNumber>=1) %>% dplyr::select(Phenotype1, Phenotype2) %>% as.matrix() %>% as.vector() %>% unique() %>% length # 51
+
+# Number of phenotype shared at least ten signals with others
+meta.EMMAX.metaAnalySig.qc.sharedSignal.long %>% dplyr::filter(SharedIndependentSignalNumber>=10) %>% dplyr::select(Phenotype1, Phenotype2) %>% as.matrix() %>% as.vector() %>% unique() %>% length # 51
+
+# Number of shared signals between age and intrinsic phenotypes
+meta.EMMAX.metaAnalySig.qc.sharedSignal.long.age <- meta.EMMAX.metaAnalySig.qc.sharedSignal.long %>%
+  dplyr::filter(Phenotype1 == "Age" & Phenotype2SuperClass == "Intrinsic" & SharedIndependentSignalNumber > 0)
+sum(meta.EMMAX.metaAnalySig.qc.sharedSignal.long.age$SharedIndependentSignalNumber) # 80
+
+
+meta.EMMAX.metaAnalySig.qc.sharedSignal.long.plot <- meta.EMMAX.metaAnalySig.qc.sharedSignal.long %>%dplyr::filter(SharedIndependentSignalNumber>=10) 
+plot.phen <- unique(c(meta.EMMAX.metaAnalySig.qc.sharedSignal.long.plot$Phenotype1,meta.EMMAX.metaAnalySig.qc.sharedSignal.long.plot$Phenotype2))
+
+meta.EMMAX.metaAnalySig.qc.sharedSignal <- meta.EMMAX.metaAnalySig.qc.sharedSignal.long %>%
+  dplyr::filter(Phenotype1 %in% plot.phen & Phenotype2 %in% plot.phen) %>%
+  long_to_matrix()
+
+meta.EMMAX.metaAnalySig.qc.sharedSignal.n <- meta.EMMAX.metaAnalySig.qc.sharedSignal.long %>%
+  dplyr::filter(Phenotype1 %in% plot.phen & Phenotype2 %in% plot.phen) %>%
+  dplyr::select(Phenotype1, Phenotype2, SharedIndependentSignalNumber) %>%
+  dplyr::rename(JaccardIndex = SharedIndependentSignalNumber) %>%  # Rename to match function expectation
+  long_to_matrix()
+
+pdf("11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.sharedSignal.heatmap.addNum.v2.0.pdf")
+
+# Get the matrices
+base_mat <- meta.EMMAX.metaAnalySig.qc.sharedSignal
+num_mat <- meta.EMMAX.metaAnalySig.qc.sharedSignal.n
+
+# Debug: check if matrices have same dimensions and labels
+cat("Base matrix dim:", dim(base_mat), "\n")
+cat("Number matrix dim:", dim(num_mat), "\n")
+cat("Row names identical:", identical(rownames(base_mat), rownames(num_mat)), "\n")
+cat("Col names identical:", identical(colnames(base_mat), colnames(num_mat)), "\n")
+
+# Ensure number matrix matches base matrix exactly
+num_mat <- num_mat[rownames(base_mat), colnames(base_mat)]
+
+# First, get the exact clustering order that corrplot will use
+hc_base <- hclust(dist(base_mat), method = "ward.D")
+ordered_indices <- hc_base$order
+ordered_labels <- rownames(base_mat)[ordered_indices]
+
+# Apply the exact same ordering to both matrices
+base_mat_ordered <- base_mat[ordered_labels, ordered_labels]
+num_mat_ordered <- num_mat[ordered_labels, ordered_labels]
+
+# Plot the ordered base matrix
+corrplot(base_mat_ordered,,method = 'color',
+         diag = F, order = "original", addrect = 5,
+         tl.col = 'black', tl.srt = 45,
+         col = colorRampPalette(c("white", "#4575b4","#4575b4"))(100), 
+         is.corr = F, col.lim = c(0, 1))
+
+# Create upper triangle matrix for numbers using the SAME ordered matrix
+num_upper <- num_mat_ordered
+num_upper[lower.tri(num_upper, diag = TRUE)] <- NA
+
+# Debug: show some values to verify correctness
+cat("Sample number matrix values (upper tri):\n")
+print(num_upper[1:min(3, nrow(num_upper)), (ncol(num_upper)-2):ncol(num_upper)])
+
+# Add numbers using the same ordered matrix
+corrplot(num_upper, 
+         diag = F, type = "upper", add = TRUE,
+         addCoef.col = "black", number.cex = 0.8, 
+         col = NA, cl.pos = "n", tl.pos = "n", 
+         is.corr = FALSE, 
+         order = "original",
+         number.digits = 0)
+
+dev.off()
+```
+
+### 5.2 Multi-phenotype assocaited SNVs
+
+```{r 5.2}
+multi.assoc.tagSnv <- paste(meta.EMMAX.metaAnalySig.qc.sharedSignal.long$SharedTagSnvs,collapse = ",") %>% str_split(",") %>% unlist() %>% unique
+multi.assoc.tagSnv <- multi.assoc.tagSnv[multi.assoc.tagSnv!=""]
+multi.assoc.tagSnv.df <- matrix(NA, nrow = length(multi.assoc.tagSnv), ncol = 3) %>% as.data.frame()
+colnames(multi.assoc.tagSnv.df) <- c("TagSnv", "AssocPhenNum", "AssocPhen")
+
+for (i in 1:length(multi.assoc.tagSnv)) {
+#  i <- 1
+  
+  assoc.phen_i_1 <- str_detect(meta.EMMAX.metaAnalySig.qc.sharedSignal.long$SharedTagSnvs, multi.assoc.tagSnv[i]) %>% meta.EMMAX.metaAnalySig.qc.sharedSignal.long$Phenotype1[.] %>% unique()
+  assoc.phen_i_2 <- str_detect(meta.EMMAX.metaAnalySig.qc.sharedSignal.long$SharedTagSnvs, multi.assoc.tagSnv[i]) %>% meta.EMMAX.metaAnalySig.qc.sharedSignal.long$Phenotype2[.] %>% unique()
+  assoc.phen_i   <- c(assoc.phen_i_1, assoc.phen_i_2) %>% unique()
+  
+  multi.assoc.tagSnv.df$TagSnv[i] <- multi.assoc.tagSnv[i]
+  multi.assoc.tagSnv.df$AssocPhenNum[i] <- length(assoc.phen_i)
+  multi.assoc.tagSnv.df$AssocPhen[i] <- paste(assoc.phen_i, collapse = ",")
+}
+```
+
+## 6 Non-protein coding
+
+```{r 6}
+meta.EMMAX.metaAnalySig.qc <- read_rds("11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.rds")
+snv.dts <- read.table("03.genotypeSummary/snpAnno.UpstreamSnv.DistanceToStart.tsv", sep = "\t", header = T, quote = "")
+snv.dts.df <- snv.dts %>%
+  tibble::add_column(Assoc = snv.dts$SNV %in% meta.EMMAX.metaAnalySig.qc$SNP)
+
+snv.dts.df.count <- table(snv.dts.df$DistanceToStart,snv.dts.df$Assoc) %>% as.data.frame()
+snv.dts.df.count$Var1 <- as.character(snv.dts.df.count$Var1) %>% as.numeric()
+
+snv.dts.df.count.wide <- snv.dts.df.count %>% pivot_wider(names_from = Var2, values_from = Freq) %>% dplyr::filter(Var1>=-100)
+snv.dts.df.count.wide$AssocProp <- snv.dts.df.count.wide$`TRUE`/(snv.dts.df.count.wide$`TRUE`+snv.dts.df.count.wide$`FALSE`)
+
+plot(snv.dts.df.count.wide$AssocProp)
+
+snv.dts.df.count |>
+  dplyr::filter(Var1 >= (-500)) |>
+  tidyplot(x = Var1, y = Freq, color = Var2) |>
+  add_barstack_relative() |>
+  adjust_y_axis(transform = "log10")
+
+# Calculate the ratio of TRUE values within a sliding window
+calculate_sliding_ratio <- function(data, window_size) {
+  # Check if required columns exist
+  if (!all(c("Var1", "FALSE", "TRUE") %in% names(data))) {
+    stop("Data frame must contain Var1, FALSE, TRUE columns")
+  }
+  
+  # Create result data frame
+  result <- data.frame(
+    Var1 = data$Var1,
+    ratio = NA
+  )
+  
+  # Calculate sliding window ratio for each point
+  for (i in 1:nrow(data)) {
+    # Determine window range
+    if (window_size %% 2 == 0) {  # even window size
+      left <- window_size/2 - 1
+      right <- window_size/2
+    } else {  # odd window size
+      left <- right <- floor(window_size/2)
+    }
+    
+    window_start <- max(1, i - left)
+    window_end <- min(nrow(data), i + right)
+    
+    # Extract data within window
+    window_data <- data[window_start:window_end, ]
+    
+    # Calculate TRUE ratio
+    total_count <- sum(window_data$`TRUE` + window_data$`FALSE`)
+    if (total_count > 0) {
+      result$ratio[i] <- sum(window_data$`TRUE`) / total_count
+    } else {
+      result$ratio[i] <- 0
+    }
+  }
+  
+  return(result)
+}
+
+calculate_sliding_ratio(snv.dts.df.count.wide,10) %>% 
+  tidyplot(x = Var1, y = ratio) |>
+  add_mean_line() |>
+  add_data_points() |>
+  add_reference_lines(x = c(-12,-55,-83), linewidth = 0.5, color = "red") |>
+  adjust_x_axis_title("Distance to gene start (bp)") |>
+  adjust_y_axis_title("Ratio of SNVs with association") |>
+  tidyplots::save_plot("11.MWAS_summ/UpstreamSnv.DistanceToStart.assocRatio.100bp.pdf")
+
+snv.dts.100 <- snv.dts %>% dplyr::filter(DistanceToStart>=-100)
+```
+
+## 7 Age, health, and exposure
+
+```{r 7}
+snv.class <- meta.EMMAX.metaAnalySig.qc %>% dplyr::select(SuperClass, Phenotype, SNP) %>% dplyr::filter(Phenotype != "Sex")
+snv.class$SuperClass[snv.class$Phenotype=="Age"]<- "Age"
+snv.class$Association <- 1
+snv.class <- snv.class %>% dplyr::select(SuperClass, SNP, Association) %>% unique %>% pivot_wider(names_from = "SuperClass", values_from = "Association", values_fill = NA) 
+snv.class <- as.data.frame(snv.class, row.names =snv.class$SNP) %>% dplyr::select(-SNP)
+snv.class[snv.class==1]<-TRUE
+snv.class[is.na(snv.class)]<-FALSE
+
+pdf("11.MWAS_summ/snv.class.upset.pdf", width = 6, height = 4)
+ComplexUpset::upset(snv.class, colnames(snv.class),
+                    base_annotations = list(
+                      'Intersection size' = intersection_size(
+                        counts = TRUE,
+                        mapping = aes(fill = after_stat(y))   # use the bar height
+                      ) + scale_fill_gradient(low = "grey90", high = "#3C5488", guide = "none")
+                    ),
+                    set_sizes=(
+                      upset_set_size()
+                      + theme(axis.text.x=element_text(angle=90))
+                    ),
+                    sort_sets=FALSE, mode='exclusive_intersection', width_ratio=0.2,
+                    stripes=adjustcolor(c("#E64B35B2", "#4DBBD5B2", "#00A087B2" ), alpha.f = 0.5)
+                    )
+dev.off()
+```
+## 8 Overview of microbial associations
+
+```{r 8}
+speAbunAssoc.meta$meta_bonferroni <- p.adjust(speAbunAssoc.meta$meta_p, method = "bonferroni")
+spe.phen.snv <- meta.EMMAX.metaAnalySig.qc %>% dplyr::select(Phenotype, Species.1) %>% unique
+spe.phen.abu <- speAbunAssoc.meta %>% dplyr::filter(meta_bonferroni<0.05) %>% dplyr::select(Phenotype, Species)  %>% dplyr::filter(.$Species %in% spe.mwas.list$V1) %>% unique()
+
+colnames(spe.phen.snv) <- c("Phenotype", "Species")
+spe.phen.snv$AssociationType <- "SNV"
+spe.phen.abu$AssociationType <- "Abundance"
+
+spe.phen.df <- rbind(spe.phen.snv, spe.phen.abu)
+spe.phen.wide <- spe.phen.df %>%
+  mutate(flag = TRUE) %>%
+  pivot_wider(
+    id_cols   = c(Phenotype, Species),  
+    names_from = AssociationType,   
+    values_from = flag, 
+    values_fill = FALSE,   
+    values_fn   = list(flag = any)                  
+  )
+
+spe.phen.wide$Class <- NA
+spe.phen.wide$Class[spe.phen.wide$SNV==T & spe.phen.wide$Abundance==F]<-"SNV" 
+spe.phen.wide$Class[spe.phen.wide$SNV==F & spe.phen.wide$Abundance==T]<-"Abundance" 
+spe.phen.wide$Class[spe.phen.wide$SNV==T & spe.phen.wide$Abundance==T]<-"Both" 
+spe.phen.wide$Class[spe.phen.wide$SNV==F & spe.phen.wide$Abundance==F]<-"None" 
+
+classes <- c("SNV","Abundance","Both")
+spe.phen.count <- spe.phen.wide %>%
+  mutate(Class = factor(Class, levels = classes)) %>%
+  dplyr::count(Phenotype, Class, name = "n") %>%
+  pivot_wider(names_from = Class, values_from = n, values_fill = 0) %>%
+  arrange(Phenotype)
+spe.phen.count$None <- length(spe.mwas.list$V1)-spe.phen.count$SNV-spe.phen.count$Abundance - spe.phen.count$Both
+spe.phen.count.long <- spe.phen.count %>% dplyr::filter(SNV>0) %>% pivot_longer(2:5, values_to = "Number")
+
+spe.phen.count.long$name <- factor(spe.phen.count.long$name, levels = rev(c("SNV", "Both", "Abundance", "None")))
+spe.phen.count.long.sort <- spe.phen.count %>% dplyr::filter(SNV>0) %>% dplyr::arrange(desc(SNV))
+spe.phen.count.long$Phenotype <- factor(spe.phen.count.long$Phenotype, levels = spe.phen.count.long.sort$Phenotype)
+
+pdf("11.MWAS_summ/snv.abundance.assoc.number.bar.pdf",width = 12.5,height = 5)
+spe.phen.count.long %>% dplyr::filter(name != "None") %>%
+ggplot(aes(x = Phenotype, y = Number, fill = name)) +
+  geom_bar(stat = "identity", position = "stack") +
+  scale_fill_manual(values = c("SNV" = "#DC0000B2", "Both" = "#3C5488B2", "Abundance" = "#4DBBD5B2", "None" = "#FFFFFF")) +
+  scale_y_continuous(expand = c(0,0)) +
+  scale_x_discrete(limits = spe.phen.count.long.sort$Phenotype)+
+  theme_classic() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, 
+                               colour = sapply(levels(spe.phen.count.long$Phenotype), 
+                                               function(x) category_colors[phenotype_class_mapping[x]])),
+    plot.title = element_text(hjust = 0.5),
+    legend.position = "top"
+  ) +
+  labs(title = NULL,x = NULL,y = "Species number",
+       fill = "Association"
+  )
+dev.off()
+```
+

@@ -1,0 +1,109 @@
+---
+title: "Prepara permutation test"
+author: "Daoming Wang"
+date: "2025/03/19"
+output:
+  html_document: 
+    theme: flatly
+    highlight: espresso
+    toc: true
+    toc_depth: 4
+    toc_float: true
+  word_document: default
+  pdf_document:
+    includes:
+      in_header: header.tex
+      keep_tex: yes
+      latex_engine: xelatex
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## 1 Preparation
+
+### 1.1 Library
+
+```{r 1.1}
+suppressMessages(source("functions.R"))
+```
+
+### 1.2 Input
+
+```{r 1.2}
+clump <-read.delim("00.rawData/mwas/clump/clumps.tsv",header = T, quote = "") 
+mwasPara <- read.table("06.MWAS_preparation/mwasPara.tsv", sep = "\t", header = F, quote = "")
+
+meta.EMMAX.metaAnalySig.mwas.full.long   <-read.delim("00.rawData/mwas/s06.mergeMetaSumm.res/EMMAX/meta/meta.EMMAX.metaAnalySig.mwas.full.long",
+                                                      header = T, quote = "")
+meta.GCTA.metaAnalySig.mwas.full.long    <-read.delim("00.rawData/mwas/s06.mergeMetaSumm.res/GCTA/meta/meta.GCTA.metaAnalySig.mwas.full.long",
+                                                      header = T, quote = "")
+meta.Regenie.metaAnalySig.mwas.full.long <-fread("00.rawData/mwas/s06.mergeMetaSumm.res/Regenie/meta/meta.Regenie.metaAnalySig.mwas.full.long",
+                                                      sep = "\t",header = F, quote = "")
+```
+
+## 2 Clean table
+
+```{r 2}
+colnames(meta.Regenie.metaAnalySig.mwas.full.long) <- colnames(meta.EMMAX.metaAnalySig.mwas.full.long)
+meta.metaAnalySig.mwas.full.long <- rbind(meta.EMMAX.metaAnalySig.mwas.full.long, meta.GCTA.metaAnalySig.mwas.full.long, meta.Regenie.metaAnalySig.mwas.full.long)
+
+colnames(clump) <- c("Path", "Species", "POS", "SNP", "P", "TOTAL", "NONSIG", 
+                     "S0.05", "S0.01", "S0.001", "S0.001", "S.SpeWideSigP", "S.StudyWideSigP", "SNP.rsq0.01.p0.05")
+clump$Path <- clump$Path %>% str_replace_all(".*/", "") %>% str_replace_all(".clumps", "")
+clump$Study <- clump$Path %>% str_replace_all("__.*", "")
+clump$Tool <- clump$Path %>% str_replace_all(".*__", "")
+clump$Phenotype <- sapply(strsplit(clump$Path, "__", fixed = TRUE), function(x) x[3])
+
+clump.dmp <- clump[clump$Study=="dmp",]
+clump.meta <- clump[clump$Study=="meta",]
+```
+
+
+## 3 Prepare permutation test input files
+
+```{r 3}
+clump.meta.key <- paste(clump.meta$Study, clump.meta$SNP, clump.meta$Phenotype, clump.meta$Tool, sep = "__")
+meta.metaAnalySig.mwas.full.long.key <- paste("meta", meta.metaAnalySig.mwas.full.long$SNP, meta.metaAnalySig.mwas.full.long$Phenotype, meta.metaAnalySig.mwas.full.long$Tool, sep = "__")
+meta.metaAnalySig.mwas.full.long.perm <- meta.metaAnalySig.mwas.full.long[meta.metaAnalySig.mwas.full.long.key %in% clump.meta.key,]
+
+# Cohort-Species-Phenotype-SNV
+cohort.spe.phen.snv.meta <- data.frame(Cohort = meta.metaAnalySig.mwas.full.long.perm$Cohort,
+                                       Species = meta.metaAnalySig.mwas.full.long.perm$CHR,
+                                       Phenotype = meta.metaAnalySig.mwas.full.long.perm$Phenotype,
+                                       SNV = meta.metaAnalySig.mwas.full.long.perm$SNP,
+                                       P = meta.metaAnalySig.mwas.full.long.perm$P,
+                                       Tool = meta.metaAnalySig.mwas.full.long.perm$Tool)
+
+cohort.spe.phen.snv.dmp  <- data.frame(Cohort = "dmp",
+                                       Species = clump.dmp$Species,
+                                       Phenotype = clump.dmp$Phenotype,
+                                       SNV = clump.dmp$SNP,
+                                       P = clump.dmp$P,
+                                       Tool = clump.dmp$Tool)
+
+cohort.spe.phen.snv <- rbind(cohort.spe.phen.snv.meta, cohort.spe.phen.snv.dmp)
+
+#  Cohort-Species-Phenotype
+cohort.spe.phen <- cohort.spe.phen.snv %>% dplyr::select(Cohort, Species, Phenotype) %>% .[!duplicated(.),]
+
+# Cohort-Species-SNV
+cohort.spe.snv <- cohort.spe.phen.snv %>% dplyr::select(Cohort, Species, SNV) %>% .[!duplicated(.),]
+
+# Cohort-Species
+cohort.spe <- cohort.spe.snv %>% dplyr::select(Cohort, Species) %>% .[!duplicated(.),]
+
+mwasPara.perm <- mwasPara[paste(mwasPara$V1,mwasPara$V2,mwasPara$V3) %in% 
+                            paste(cohort.spe.phen$Cohort, cohort.spe.phen$Phenotype, cohort.spe.phen$Species), ]
+
+if(!dir.exists("10.preparePermTest")){dir.create("10.preparePermTest")}
+write.table(cohort.spe.phen.snv, "10.preparePermTest/cohort.spe.phen.snv.tsv",
+            sep = "\t", row.names = F, col.names = F, quote = F)
+write.table(cohort.spe.snv, "10.preparePermTest/cohort.spe.snv.tsv",
+            sep = "\t", row.names = F, col.names = F, quote = F)
+write.table(cohort.spe, "10.preparePermTest/cohort.spe.tsv",
+            sep = "\t", row.names = F, col.names = F, quote = F)
+write.table(mwasPara.perm, "10.preparePermTest/mwasPara.perm.tsv",
+            sep = "\t", row.names = F, col.names = F, quote = F)
+```

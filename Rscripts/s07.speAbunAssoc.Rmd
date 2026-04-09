@@ -1,0 +1,117 @@
+---
+title: "Species abundance-phenotype association"
+author: "Daoming Wang"
+date: "2024/02/17"
+output:
+  html_document: 
+    theme: flatly
+    highlight: espresso
+    toc: true
+    toc_depth: 4
+    toc_float: true
+  word_document: default
+  pdf_document:
+    includes:
+      in_header: header.tex
+      keep_tex: yes
+      latex_engine: xelatex
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## 1 Preparation
+
+### 1.1 Library
+
+```{r 1.1}
+suppressMessages(source("functions.R"))
+```
+
+### 1.2 Input
+
+```{r 1.2}
+sampleCohorts<-read.table("00.rawData/cohortList/sampleCohorts.id.tsv",header = T)
+phenInfoSumm <- read.table("02.phenotype_summary/phenInfoSumm.tsv", sep = "\t", header = T, check.names = F)
+phenCohort <- read.table("01.cleanData/phenInfo/phenCohort.tsv")
+load("01.cleanData/phenotype/full_phen.RData")
+load("01.cleanData/phenotype/full_phen.gcta.RData")
+mwasPara <- read.table("06.MWAS_preparation/mwasPara.tsv", sep = "\t", header = F)
+```
+
+### 1.3 Clean parameter table
+
+```{r 1.3}
+reorder_variables <- function(str) {
+  vars <- unlist(strsplit(str, ","))  # Split by comma
+  x_vars <- vars[str_detect(vars, "^X\\d+")]  # Variables starting with "X" followed by numbers
+  other_vars <- vars[!str_detect(vars, "^X\\d+")]  # Other variables
+  paste(c(x_vars, other_vars), collapse = ",")  # Concatenate in new order
+}
+
+sorted_vec <- map_chr(mwasPara$V7, reorder_variables)
+mwasPara$SortedVar <- sorted_vec
+```
+
+## 2 Association between species abundance and phenotypes
+
+### 2.1 Per-cohort analysis
+
+```{r 2.1}
+speAssoc.long <- mwasPara
+speAssoc.long$Phenotype <- NA
+speAssoc.long$Species <- NA
+speAssoc.long$Beta <- NA
+speAssoc.long$SE <- NA
+speAssoc.long$P    <- NA
+speAssoc.long$N    <- NA
+
+for (i in 1:nrow(speAssoc.long)) {
+#  i<-548
+  cat(paste(i,"\n"))
+  varList <- paste(speAssoc.long$V2[i], speAssoc.long$SortedVar[i], sep = ",") %>% str_split(",") %>% unlist
+  sample_i <- sampleCohorts %>% dplyr::filter(CohortId==speAssoc.long$V1[i]) %>% .$NewID
+  df_i <- full_phen.gcta[match(sample_i, rownames(full_phen.gcta)),
+                         match(varList, colnames(full_phen.gcta))] %>% na.omit()
+  
+  if(speAssoc.long$V6[i]=="--qt"){
+    formula_i <- paste(varList[1],"~",paste(varList[2:length(varList)], collapse = "+"), sep = "")
+    lm_res <- lm(formula_i, data = df_i) %>% summary()
+    speAssoc.long$Phenotype[i] <- varList[1]
+    speAssoc.long$Species[i]   <- varList[2]
+    speAssoc.long$Beta[i]      <- lm_res$coefficients[match(varList[2], rownames(lm_res$coefficients)), 1]
+    speAssoc.long$SE[i]      <- lm_res$coefficients[match(varList[2], rownames(lm_res$coefficients)), 2]
+    speAssoc.long$P[i]         <- lm_res$coefficients[match(varList[2], rownames(lm_res$coefficients)), 4]
+    speAssoc.long$N[i]         <- nrow(df_i)
+  }else{
+    df_i[,1] <- as.factor(df_i[,1])
+    formula_i <- paste(varList[1],"~",paste(varList[2:length(varList)], collapse = "+"), sep = "")
+    lr_res <- glm(formula_i, data = df_i, family = 'binomial') %>% summary()
+    speAssoc.long$Phenotype[i] <- varList[1]
+    speAssoc.long$Species[i]   <- varList[2]
+    speAssoc.long$Beta[i]      <- lr_res$coefficients[match(varList[2], rownames(lr_res$coefficients)), 1]
+    speAssoc.long$SE[i]      <- lr_res$coefficients[match(varList[2], rownames(lr_res$coefficients)), 2]
+    speAssoc.long$P[i]         <- lr_res$coefficients[match(varList[2], rownames(lr_res$coefficients)), 4]
+    speAssoc.long$N[i]         <- nrow(df_i)
+  }
+}
+
+speAssoc.long$P_Bonferroni <- p.adjust(speAssoc.long$P, method = "bonferroni")
+
+if(!dir.exists("07.speAbunAssoc")){dir.create("07.speAbunAssoc")}
+write.table(speAssoc.long, "07.speAbunAssoc/speAbunAssoc.long.tsv",
+            sep = "\t", row.names = F, col.names = T, quote = F)
+```
+
+### 2.2 Meta-analysis
+
+```{r 2.2}
+speAbunAssoc.long <- read.table("07.speAbunAssoc/speAbunAssoc.long.tsv", sep = "\t", header = T) %>%
+  dplyr::select(V1, V2, V3, Beta,SE, P, N)
+colnames(speAbunAssoc.long) <- c("Cohort", "Phenotype", "Species", "Beta", "SE", "P", "N")
+speAbunAssoc.meta <- perform_meta_analysis(speAbunAssoc.long) 
+speAbunAssoc.meta$meta_fdr <- p.adjust(speAbunAssoc.meta$meta_p, method = "BH")
+write.table(speAbunAssoc.meta, "07.speAbunAssoc/speAbunAssoc.meta.tsv", sep = "\t",row.names = F, col.names = T,quote = F)
+speAbunAssoc.meta <- read.table("07.speAbunAssoc/speAbunAssoc.meta.tsv", sep = "\t",header = T)
+```

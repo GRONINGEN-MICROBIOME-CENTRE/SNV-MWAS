@@ -1,0 +1,473 @@
+---
+title: "Pre-summary"
+author: "Daoming Wang"
+date: "2025/03/10"
+output:
+  html_document: 
+    theme: flatly
+    highlight: espresso
+    toc: true
+    toc_depth: 4
+    toc_float: true
+  word_document: default
+  pdf_document:
+    includes:
+      in_header: header.tex
+      keep_tex: yes
+      latex_engine: xelatex
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## 1 Preparation
+
+### 1.1 Library
+
+```{r 1.1}
+suppressMessages(source("functions.R"))
+```
+
+### 1.2 Input
+
+```{r 1.2}
+speP <-read.delim("00.rawData/prepareMWAS/speciesWideSigP.tsv",header = T, quote = "")
+
+# EMMAX
+metaAllSumm.EMMAX.long <-read.delim("00.rawData/mwas/s06.mergeMetaSumm.res/EMMAX/meta/meta.EMMAX.allSumm.tsv",header = T, quote = "")
+metaSumm.EMMAX.long <-read.delim("00.rawData/mwas/s06.mergeMetaSumm.res/EMMAX/meta/meta.EMMAX.summ.action.tsv",header = T, quote = "")
+meta.EMMAX.metaAnalySig.mwas.full <-read.delim("00.rawData/mwas/s06.mergeMetaSumm.res/EMMAX/meta/meta.EMMAX.metaAnalySig.mwas.full",header = T, quote = "")
+
+sglSumm.EMMAX.1.long <-read.delim("00.rawData/mwas/s06.mergeMetaSumm.res/EMMAX/dmp/dmp.EMMAX.summ.tsv",header = T, quote = "")
+sglSumm.EMMAX.2.long <-read.delim("00.rawData/mwas/s06.mergeMetaSumm.res/EMMAX/dmp/dmp.EMMAX.summ.action.tsv",header = T, quote = "")
+
+# GCTA
+metaAllSumm.GCTA.long <-read.delim("00.rawData/mwas/s06.mergeMetaSumm.res/GCTA/meta/meta.GCTA.allSumm.tsv",header = T, quote = "")
+metaSumm.GCTA.long <-read.delim("00.rawData/mwas/s06.mergeMetaSumm.res/GCTA/meta/meta.GCTA.summ.action.tsv",header = T, quote = "")
+meta.GCTA.metaAnalySig.mwas.full <-read.delim("00.rawData/mwas/s06.mergeMetaSumm.res/GCTA/meta/meta.GCTA.metaAnalySig.mwas.full",header = T, quote = "")
+
+sglSumm.GCTA.1.long <-read.delim("00.rawData/mwas/s06.mergeMetaSumm.res/GCTA/dmp/dmp.GCTA.summ.tsv",header = T, quote = "")
+sglSumm.GCTA.2.long <-read.delim("00.rawData/mwas/s06.mergeMetaSumm.res/GCTA/dmp/dmp.GCTA.summ.action.tsv",header = T, quote = "")
+
+# Regenie
+metaAllSumm.Regenie.long <-read.delim("00.rawData/mwas/s06.mergeMetaSumm.res/Regenie/meta/meta.Regenie.allSumm.tsv",header = T, quote = "")
+metaSumm.Regenie.long <-read.delim("00.rawData/mwas/s06.mergeMetaSumm.res/Regenie/meta/meta.Regenie.summ.action.tsv",header = T, quote = "")
+meta.Regenie.metaAnalySig.mwas.full <-read.delim("00.rawData/mwas/s06.mergeMetaSumm.res/Regenie/meta/meta.Regenie.metaAnalySig.mwas.full",header = T, quote = "")
+
+sglSumm.Regenie.1.long <-read.delim("00.rawData/mwas/s06.mergeMetaSumm.res/Regenie/dmp/dmp.Regenie.summ.tsv",header = T, quote = "")
+sglSumm.Regenie.2.long <-read.delim("00.rawData/mwas/s06.mergeMetaSumm.res/Regenie/dmp/dmp.Regenie.summ.action.tsv",header = T, quote = "")
+```
+
+## 2 Clean table
+### 2.1 EMMAX tables
+#### 2.1.1 Clean meta-analysis summary
+```{r 2.1.1}
+# EMMAX
+## Meta-analysis
+meta.EMMAX.metaAnalySig.mwas.full$Algorithm <- "LMM-REML"
+
+# Total number of significant associations between SNVs and phenotypes in meta-analysis before clumping and permutation test
+nrow(meta.EMMAX.metaAnalySig.mwas.full) # 82327
+
+# Total number of phenotype showing significant associations
+length(unique(meta.EMMAX.metaAnalySig.mwas.full$Phenotype)) # 69
+
+# Total number of species showing significant associations
+length(unique(meta.EMMAX.metaAnalySig.mwas.full$CHR)) # 104
+
+# Total number of SNVs showing significant associations
+length(unique(meta.EMMAX.metaAnalySig.mwas.full$SNP)) # 57031
+
+metaAllSumm.EMMAX <- metaAllSumm.EMMAX.long %>% pivot_wider(names_from = Parameter, values_from = Value) %>% as.data.frame
+for (i in c(3:10, 15:18)) {
+  metaAllSumm.EMMAX[,i] <- as.numeric(metaAllSumm.EMMAX[,i])
+}
+metaAllSumm.EMMAX$Algorithm <- "LMM-REML"
+
+metaSumm.EMMAX <- metaSumm.EMMAX.long %>% pivot_wider(names_from = Parameter, values_from = Value) %>% as.data.frame
+for (i in c(4:14)) {
+  metaSumm.EMMAX[,i] <- as.numeric(metaSumm.EMMAX[,i])
+}
+metaSumm.EMMAX$Algorithm <- "LMM-REML"
+metaSumm.EMMAX$SpeciesWideSigP <- paste(metaSumm.EMMAX$Phenotype, metaSumm.EMMAX$Species) %>%
+  match(paste(speP$Phenotype, speP$Chromosome)) %>%
+  speP$P_cutoff[.]
+
+metaSumm.EMMAX.clump <- metaSumm.EMMAX %>% dplyr::filter(DoClumping==T)
+
+metaSummDir="/scratch/p290416/project/SNV_MWAS/mwas/s05.metaSumm.res"
+clumpInput.EMMAX.meta <- data.frame(metaSumm.EMMAX.clump,
+                                    Tool = "EMMAX",
+                              P1 = metaSumm.EMMAX.clump$StudyWideSigP,
+                              P2 = metaSumm.EMMAX.clump$SpeciesWideSigP,
+                              StandardMwasFile = paste(metaSummDir, "/",metaSumm.EMMAX.clump$Phenotype, "/EMMAX/", metaSumm.EMMAX.clump$Species,
+                                                       "/meta.", metaSumm.EMMAX.clump$Species,".", metaSumm.EMMAX.clump$Phenotype,".EMMAX.forClump.mwas",
+                                                       sep = ""),
+                              GenotypeFilePrefix="/scratch/p290416/project/SNV_MWAS/data/cleanGenotype/dmp.lld1.lld2.300ob.500fg.ibd.tzfg.base1.perCohort.geno0.9.maf0.05.snpN1000"
+                              )
+clumpInput.EMMAX.meta$Study <- "meta"
+
+if(!dir.exists("09.preSumm")){dir.create("09.preSumm")}
+write.table(clumpInput.EMMAX.meta, "09.preSumm/clumpInput.EMMAX.meta.tsv",
+            sep = "\t", row.names = F, col.names = T, quote = F)
+```
+
+#### 2.1.2 Clean single-cohort (DMP) analysis summary
+
+```{r 2.1.2}
+# Part A
+sglSumm.EMMAX.1 <- sglSumm.EMMAX.1.long %>% pivot_wider(names_from = Parameter, values_from = Value) %>% as.data.frame
+for (i in c(4:14)) {
+  sglSumm.EMMAX.1[,i] <- as.numeric(sglSumm.EMMAX.1[,i])
+}
+sglSumm.EMMAX.1$SpeciesWideSigP <- paste(sglSumm.EMMAX.1$Phenotype, sglSumm.EMMAX.1$Species) %>%
+  match(paste(speP$Phenotype, speP$Chromosome)) %>%
+  speP$P_cutoff[.]
+sglSumm.EMMAX.1.key <- paste(sglSumm.EMMAX.1$Study,sglSumm.EMMAX.1$Species,sglSumm.EMMAX.1$Phenotype, sep = "_")
+
+# Part B
+sglSumm.EMMAX.2 <- sglSumm.EMMAX.2.long %>% pivot_wider(names_from = Parameter, values_from = Value) %>% as.data.frame
+for (i in c(4:14)) {
+  sglSumm.EMMAX.2[,i] <- as.numeric(sglSumm.EMMAX.2[,i])
+}
+sglSumm.EMMAX.2$SpeciesWideSigP <- paste(sglSumm.EMMAX.2$Phenotype, sglSumm.EMMAX.2$Species) %>%
+  match(paste(speP$Phenotype, speP$Chromosome)) %>%
+  speP$P_cutoff[.]
+sglSumm.EMMAX.2$Algorithm <- "LMM-REML"
+sglSumm.EMMAX.2.key <- paste(sglSumm.EMMAX.2$Study,sglSumm.EMMAX.2$Species,sglSumm.EMMAX.2$Phenotype, sep = "_")
+
+# Part A
+sglSumm.EMMAX.1 <- sglSumm.EMMAX.1[!(sglSumm.EMMAX.1.key %in% sglSumm.EMMAX.2.key), ]
+
+sglSumm.EMMAX.1$DoClumping <- ifelse(sglSumm.EMMAX.1$Lowest.P < sglSumm.EMMAX.1$StudyWideSigP, TRUE, FALSE)
+
+sglSumm.EMMAX.1.clump <- sglSumm.EMMAX.1 %>% dplyr::filter(DoClumping==T)
+sglSummDir.1 <- "/scratch/p290416/project/SNV_MWAS/mwas/s01.mwas.res"
+clumpInput.EMMAX.sgl.1 <- data.frame(sglSumm.EMMAX.1.clump,
+                                     Tool = "EMMAX",
+                               P1 = sglSumm.EMMAX.1.clump$StudyWideSigP,
+                               P2 = sglSumm.EMMAX.1.clump$SpeciesWideSigP,
+                               StandardMwasFile = paste(sglSummDir.1, "/dmp/",sglSumm.EMMAX.1.clump$Species, "/", sglSumm.EMMAX.1.clump$Phenotype,
+                                                       "/EMMAX/dmp.", sglSumm.EMMAX.1.clump$Species,".", sglSumm.EMMAX.1.clump$Phenotype,".EMMAX.mwas",
+                                                       sep = ""),
+                               GenotypeFilePrefix="/scratch/p290416/project/SNV_MWAS/data/cleanGenotype/dmp.geno0.9.maf0.05.snpN1000"
+                              )
+
+# Part B
+sglSumm.EMMAX.2.clump <- sglSumm.EMMAX.2 %>% dplyr::filter(DoClumping==T)
+sglSummDir.2 <- "/scratch/p290416/project/SNV_MWAS/mwas/s05.metaSumm.res"
+clumpInput.EMMAX.sgl.2 <- data.frame(sglSumm.EMMAX.2.clump,
+                                     Tool = "EMMAX",
+                               P1 = sglSumm.EMMAX.2.clump$StudyWideSigP,
+                               P2 = sglSumm.EMMAX.2.clump$SpeciesWideSigP,
+                               StandardMwasFile = paste(sglSummDir.2, "/",sglSumm.EMMAX.2.clump$Phenotype, "/EMMAX/", sglSumm.EMMAX.2.clump$Species,
+                                                       "/dmp.", sglSumm.EMMAX.2.clump$Species,".", sglSumm.EMMAX.2.clump$Phenotype,".EMMAX.mwas",
+                                                       sep = ""),
+                               GenotypeFilePrefix="/scratch/p290416/project/SNV_MWAS/data/cleanGenotype/dmp.geno0.9.maf0.05.snpN1000"
+                              )
+
+# Merge A and B
+clumpInput.EMMAX.sgl <- rbind(clumpInput.EMMAX.sgl.1, clumpInput.EMMAX.sgl.2)
+
+# Total number of significant associations between SNVs and phenotypes in single cohort (DMP) study before clumping and permutation test
+sum(clumpInput.EMMAX.sgl$N.SNP.studyWideSig) # 11274240
+
+# Total number of phenotype showing significant associations
+length(unique(clumpInput.EMMAX.sgl$Phenotype)) # 169
+
+# Total number of species showing significant associations
+length(unique(clumpInput.EMMAX.sgl$Species)) # 162
+
+if(!dir.exists("09.preSumm")){dir.create("09.preSumm")}
+write.table(clumpInput.EMMAX.sgl, "09.preSumm/clumpInput.EMMAX.sgl.tsv",
+            sep = "\t", row.names = F, col.names = T, quote = F)
+```
+
+#### 2.1.3 Merge
+
+```{r 2.1.3}
+clumpInput.EMMAX <- rbind(clumpInput.EMMAX.meta, clumpInput.EMMAX.sgl)
+
+if(!dir.exists("09.preSumm")){dir.create("09.preSumm")}
+write.table(clumpInput.EMMAX, "09.preSumm/clumpInput.EMMAX.tsv",
+            sep = "\t", row.names = F, col.names = T, quote = F)
+```
+
+### 2.2 GCTA tables
+#### 2.2.1 Clean meta-analysis summary
+```{r 2.2.1}
+# GCTA
+## Meta-analysis
+meta.GCTA.metaAnalySig.mwas.full$Algorithm <- "HE"
+
+# Total number of significant associations between SNVs and phenotypes in meta-analysis before clumping and permutation test
+nrow(meta.GCTA.metaAnalySig.mwas.full) # 82327
+
+# Total number of phenotype showing significant associations
+length(unique(meta.GCTA.metaAnalySig.mwas.full$Phenotype)) # 69
+
+# Total number of species showing significant associations
+length(unique(meta.GCTA.metaAnalySig.mwas.full$CHR)) # 104
+
+# Total number of SNVs showing significant associations
+length(unique(meta.GCTA.metaAnalySig.mwas.full$SNP)) # 57031
+
+metaAllSumm.GCTA <- metaAllSumm.GCTA.long %>% pivot_wider(names_from = Parameter, values_from = Value) %>% as.data.frame
+for (i in c(3:10, 15:18)) {
+  metaAllSumm.GCTA[,i] <- as.numeric(metaAllSumm.GCTA[,i])
+}
+metaAllSumm.GCTA$Algorithm <- "HE"
+
+metaSumm.GCTA <- metaSumm.GCTA.long %>% pivot_wider(names_from = Parameter, values_from = Value) %>% as.data.frame
+for (i in c(4:14)) {
+  metaSumm.GCTA[,i] <- as.numeric(metaSumm.GCTA[,i])
+}
+metaSumm.GCTA$Algorithm <- "HE"
+metaSumm.GCTA$SpeciesWideSigP <- paste(metaSumm.GCTA$Phenotype, metaSumm.GCTA$Species) %>%
+  match(paste(speP$Phenotype, speP$Chromosome)) %>%
+  speP$P_cutoff[.]
+
+metaSumm.GCTA.clump <- metaSumm.GCTA %>% dplyr::filter(DoClumping==T)
+
+metaSummDir="/scratch/p290416/project/SNV_MWAS/mwas/s05.metaSumm.res"
+clumpInput.GCTA.meta <- data.frame(metaSumm.GCTA.clump,
+                                    Tool = "GCTA",
+                              P1 = metaSumm.GCTA.clump$StudyWideSigP,
+                              P2 = metaSumm.GCTA.clump$SpeciesWideSigP,
+                              StandardMwasFile = paste(metaSummDir, "/",metaSumm.GCTA.clump$Phenotype, "/GCTA/", metaSumm.GCTA.clump$Species,
+                                                       "/meta.", metaSumm.GCTA.clump$Species,".", metaSumm.GCTA.clump$Phenotype,".GCTA.forClump.mwas",
+                                                       sep = ""),
+                              GenotypeFilePrefix="/scratch/p290416/project/SNV_MWAS/data/cleanGenotype/dmp.lld1.lld2.300ob.500fg.ibd.tzfg.base1.perCohort.geno0.9.maf0.05.snpN1000"
+                              )
+clumpInput.GCTA.meta$Study <- "meta"
+
+if(!dir.exists("09.preSumm")){dir.create("09.preSumm")}
+write.table(clumpInput.GCTA.meta, "09.preSumm/clumpInput.GCTA.meta.tsv",
+            sep = "\t", row.names = F, col.names = T, quote = F)
+```
+
+#### 2.2.2 Clean single-cohort (DMP) analysis summary
+
+```{r 2.2.2}
+# Part A
+sglSumm.GCTA.1 <- sglSumm.GCTA.1.long %>% pivot_wider(names_from = Parameter, values_from = Value) %>% as.data.frame
+for (i in c(4:14)) {
+  sglSumm.GCTA.1[,i] <- as.numeric(sglSumm.GCTA.1[,i])
+}
+sglSumm.GCTA.1$SpeciesWideSigP <- paste(sglSumm.GCTA.1$Phenotype, sglSumm.GCTA.1$Species) %>%
+  match(paste(speP$Phenotype, speP$Chromosome)) %>%
+  speP$P_cutoff[.]
+sglSumm.GCTA.1.key <- paste(sglSumm.GCTA.1$Study,sglSumm.GCTA.1$Species,sglSumm.GCTA.1$Phenotype, sep = "_")
+
+# Part B
+sglSumm.GCTA.2 <- sglSumm.GCTA.2.long %>% pivot_wider(names_from = Parameter, values_from = Value) %>% as.data.frame
+for (i in c(4:14)) {
+  sglSumm.GCTA.2[,i] <- as.numeric(sglSumm.GCTA.2[,i])
+}
+sglSumm.GCTA.2$SpeciesWideSigP <- paste(sglSumm.GCTA.2$Phenotype, sglSumm.GCTA.2$Species) %>%
+  match(paste(speP$Phenotype, speP$Chromosome)) %>%
+  speP$P_cutoff[.]
+sglSumm.GCTA.2$Algorithm <- "HE"
+sglSumm.GCTA.2.key <- paste(sglSumm.GCTA.2$Study,sglSumm.GCTA.2$Species,sglSumm.GCTA.2$Phenotype, sep = "_")
+
+# Part A
+sglSumm.GCTA.1 <- sglSumm.GCTA.1[!(sglSumm.GCTA.1.key %in% sglSumm.GCTA.2.key), ]
+
+sglSumm.GCTA.1$DoClumping <- ifelse(sglSumm.GCTA.1$Lowest.P < sglSumm.GCTA.1$StudyWideSigP, TRUE, FALSE)
+
+sglSumm.GCTA.1.clump <- sglSumm.GCTA.1 %>% dplyr::filter(DoClumping==T)
+sglSummDir.1 <- "/scratch/p290416/project/SNV_MWAS/mwas/s01.mwas.res"
+clumpInput.GCTA.sgl.1 <- data.frame(sglSumm.GCTA.1.clump,
+                                     Tool = "GCTA",
+                               P1 = sglSumm.GCTA.1.clump$StudyWideSigP,
+                               P2 = sglSumm.GCTA.1.clump$SpeciesWideSigP,
+                               StandardMwasFile = paste(sglSummDir.1, "/dmp/",sglSumm.GCTA.1.clump$Species, "/", sglSumm.GCTA.1.clump$Phenotype,
+                                                       "/GCTA/dmp.", sglSumm.GCTA.1.clump$Species,".", sglSumm.GCTA.1.clump$Phenotype,".GCTA.mwas",
+                                                       sep = ""),
+                               GenotypeFilePrefix="/scratch/p290416/project/SNV_MWAS/data/cleanGenotype/dmp.geno0.9.maf0.05.snpN1000"
+                              )
+
+# Part B
+sglSumm.GCTA.2.clump <- sglSumm.GCTA.2 %>% dplyr::filter(DoClumping==T)
+sglSummDir.2 <- "/scratch/p290416/project/SNV_MWAS/mwas/s05.metaSumm.res"
+clumpInput.GCTA.sgl.2 <- data.frame(sglSumm.GCTA.2.clump,
+                                     Tool = "GCTA",
+                               P1 = sglSumm.GCTA.2.clump$StudyWideSigP,
+                               P2 = sglSumm.GCTA.2.clump$SpeciesWideSigP,
+                               StandardMwasFile = paste(sglSummDir.2, "/",sglSumm.GCTA.2.clump$Phenotype, "/GCTA/", sglSumm.GCTA.2.clump$Species,
+                                                       "/dmp.", sglSumm.GCTA.2.clump$Species,".", sglSumm.GCTA.2.clump$Phenotype,".GCTA.mwas",
+                                                       sep = ""),
+                               GenotypeFilePrefix="/scratch/p290416/project/SNV_MWAS/data/cleanGenotype/dmp.geno0.9.maf0.05.snpN1000"
+                              )
+
+# Merge A and B
+clumpInput.GCTA.sgl <- rbind(clumpInput.GCTA.sgl.1, clumpInput.GCTA.sgl.2)
+
+# Total number of significant associations between SNVs and phenotypes in single cohort (DMP) study before clumping and permutation test
+sum(clumpInput.GCTA.sgl$N.SNP.studyWideSig) # 11274240
+
+# Total number of phenotype showing significant associations
+length(unique(clumpInput.GCTA.sgl$Phenotype)) # 169
+
+# Total number of species showing significant associations
+length(unique(clumpInput.GCTA.sgl$Species)) # 162
+
+if(!dir.exists("09.preSumm")){dir.create("09.preSumm")}
+write.table(clumpInput.GCTA.sgl, "09.preSumm/clumpInput.GCTA.sgl.tsv",
+            sep = "\t", row.names = F, col.names = T, quote = F)
+```
+
+#### 2.2.3 Merge
+
+```{r 2.2.3}
+clumpInput.GCTA <- rbind(clumpInput.GCTA.meta, clumpInput.GCTA.sgl)
+
+if(!dir.exists("09.preSumm")){dir.create("09.preSumm")}
+write.table(clumpInput.GCTA, "09.preSumm/clumpInput.GCTA.tsv",
+            sep = "\t", row.names = F, col.names = T, quote = F)
+```
+
+### 2.3 Regenie tables
+#### 2.3.1 Clean meta-analysis summary
+```{r 2.3.1}
+# Regenie
+## Meta-analysis
+meta.Regenie.metaAnalySig.mwas.full$Algorithm <- "WGR"
+
+# Total number of significant associations between SNVs and phenotypes in meta-analysis before clumping and permutation test
+nrow(meta.Regenie.metaAnalySig.mwas.full) # 82327
+
+# Total number of phenotype showing significant associations
+length(unique(meta.Regenie.metaAnalySig.mwas.full$Phenotype)) # 69
+
+# Total number of species showing significant associations
+length(unique(meta.Regenie.metaAnalySig.mwas.full$CHR)) # 104
+
+# Total number of SNVs showing significant associations
+length(unique(meta.Regenie.metaAnalySig.mwas.full$SNP)) # 57031
+
+metaAllSumm.Regenie <- metaAllSumm.Regenie.long %>% pivot_wider(names_from = Parameter, values_from = Value) %>% as.data.frame
+for (i in c(3:10, 15:18)) {
+  metaAllSumm.Regenie[,i] <- as.numeric(metaAllSumm.Regenie[,i])
+}
+metaAllSumm.Regenie$Algorithm <- "WGR"
+
+metaSumm.Regenie <- metaSumm.Regenie.long %>% pivot_wider(names_from = Parameter, values_from = Value) %>% as.data.frame
+for (i in c(4:14)) {
+  metaSumm.Regenie[,i] <- as.numeric(metaSumm.Regenie[,i])
+}
+metaSumm.Regenie$Algorithm <- "WGR"
+metaSumm.Regenie$SpeciesWideSigP <- paste(metaSumm.Regenie$Phenotype, metaSumm.Regenie$Species) %>%
+  match(paste(speP$Phenotype, speP$Chromosome)) %>%
+  speP$P_cutoff[.]
+
+metaSumm.Regenie.clump <- metaSumm.Regenie %>% dplyr::filter(DoClumping==T)
+
+metaSummDir="/scratch/p290416/project/SNV_MWAS/mwas/s05.metaSumm.res"
+clumpInput.Regenie.meta <- data.frame(metaSumm.Regenie.clump,
+                                    Tool = "Regenie",
+                              P1 = metaSumm.Regenie.clump$StudyWideSigP,
+                              P2 = metaSumm.Regenie.clump$SpeciesWideSigP,
+                              StandardMwasFile = paste(metaSummDir, "/",metaSumm.Regenie.clump$Phenotype, "/Regenie/", metaSumm.Regenie.clump$Species,
+                                                       "/meta.", metaSumm.Regenie.clump$Species,".", metaSumm.Regenie.clump$Phenotype,".Regenie.forClump.mwas",
+                                                       sep = ""),
+                              GenotypeFilePrefix="/scratch/p290416/project/SNV_MWAS/data/cleanGenotype/dmp.lld1.lld2.300ob.500fg.ibd.tzfg.base1.perCohort.geno0.9.maf0.05.snpN1000"
+                              )
+clumpInput.Regenie.meta$Study <- "meta"
+
+if(!dir.exists("09.preSumm")){dir.create("09.preSumm")}
+write.table(clumpInput.Regenie.meta, "09.preSumm/clumpInput.Regenie.meta.tsv",
+            sep = "\t", row.names = F, col.names = T, quote = F)
+```
+
+#### 2.3.2 Clean single-cohort (DMP) analysis summary
+
+```{r 2.3.2}
+# Part A
+sglSumm.Regenie.1 <- sglSumm.Regenie.1.long %>% pivot_wider(names_from = Parameter, values_from = Value) %>% as.data.frame
+for (i in c(4:14)) {
+  sglSumm.Regenie.1[,i] <- as.numeric(sglSumm.Regenie.1[,i])
+}
+sglSumm.Regenie.1$SpeciesWideSigP <- paste(sglSumm.Regenie.1$Phenotype, sglSumm.Regenie.1$Species) %>%
+  match(paste(speP$Phenotype, speP$Chromosome)) %>%
+  speP$P_cutoff[.]
+sglSumm.Regenie.1.key <- paste(sglSumm.Regenie.1$Study,sglSumm.Regenie.1$Species,sglSumm.Regenie.1$Phenotype, sep = "_")
+
+# Part B
+sglSumm.Regenie.2 <- sglSumm.Regenie.2.long %>% pivot_wider(names_from = Parameter, values_from = Value) %>% as.data.frame
+for (i in c(4:14)) {
+  sglSumm.Regenie.2[,i] <- as.numeric(sglSumm.Regenie.2[,i])
+}
+sglSumm.Regenie.2$SpeciesWideSigP <- paste(sglSumm.Regenie.2$Phenotype, sglSumm.Regenie.2$Species) %>%
+  match(paste(speP$Phenotype, speP$Chromosome)) %>%
+  speP$P_cutoff[.]
+sglSumm.Regenie.2$Algorithm <- "WGR"
+sglSumm.Regenie.2.key <- paste(sglSumm.Regenie.2$Study,sglSumm.Regenie.2$Species,sglSumm.Regenie.2$Phenotype, sep = "_")
+
+# Part A
+sglSumm.Regenie.1 <- sglSumm.Regenie.1[!(sglSumm.Regenie.1.key %in% sglSumm.Regenie.2.key), ]
+
+sglSumm.Regenie.1$DoClumping <- ifelse(sglSumm.Regenie.1$Lowest.P < sglSumm.Regenie.1$StudyWideSigP, TRUE, FALSE)
+
+sglSumm.Regenie.1.clump <- sglSumm.Regenie.1 %>% dplyr::filter(DoClumping==T)
+sglSummDir.1 <- "/scratch/p290416/project/SNV_MWAS/mwas/s01.mwas.res"
+clumpInput.Regenie.sgl.1 <- data.frame(sglSumm.Regenie.1.clump,
+                                     Tool = "Regenie",
+                               P1 = sglSumm.Regenie.1.clump$StudyWideSigP,
+                               P2 = sglSumm.Regenie.1.clump$SpeciesWideSigP,
+                               StandardMwasFile = paste(sglSummDir.1, "/dmp/",sglSumm.Regenie.1.clump$Species, "/", sglSumm.Regenie.1.clump$Phenotype,
+                                                       "/Regenie/dmp.", sglSumm.Regenie.1.clump$Species,".", sglSumm.Regenie.1.clump$Phenotype,".Regenie.mwas",
+                                                       sep = ""),
+                               GenotypeFilePrefix="/scratch/p290416/project/SNV_MWAS/data/cleanGenotype/dmp.geno0.9.maf0.05.snpN1000"
+                              )
+
+# Part B
+sglSumm.Regenie.2.clump <- sglSumm.Regenie.2 %>% dplyr::filter(DoClumping==T)
+sglSummDir.2 <- "/scratch/p290416/project/SNV_MWAS/mwas/s05.metaSumm.res"
+clumpInput.Regenie.sgl.2 <- data.frame(sglSumm.Regenie.2.clump,
+                                     Tool = "Regenie",
+                               P1 = sglSumm.Regenie.2.clump$StudyWideSigP,
+                               P2 = sglSumm.Regenie.2.clump$SpeciesWideSigP,
+                               StandardMwasFile = paste(sglSummDir.2, "/",sglSumm.Regenie.2.clump$Phenotype, "/Regenie/", sglSumm.Regenie.2.clump$Species,
+                                                       "/dmp.", sglSumm.Regenie.2.clump$Species,".", sglSumm.Regenie.2.clump$Phenotype,".Regenie.mwas",
+                                                       sep = ""),
+                               GenotypeFilePrefix="/scratch/p290416/project/SNV_MWAS/data/cleanGenotype/dmp.geno0.9.maf0.05.snpN1000"
+                              )
+
+# Merge A and B
+clumpInput.Regenie.sgl <- rbind(clumpInput.Regenie.sgl.1, clumpInput.Regenie.sgl.2)
+
+# Total number of significant associations between SNVs and phenotypes in single cohort (DMP) study before clumping and permutation test
+sum(clumpInput.Regenie.sgl$N.SNP.studyWideSig) # 11274240
+
+# Total number of phenotype showing significant associations
+length(unique(clumpInput.Regenie.sgl$Phenotype)) # 169
+
+# Total number of species showing significant associations
+length(unique(clumpInput.Regenie.sgl$Species)) # 162
+
+if(!dir.exists("09.preSumm")){dir.create("09.preSumm")}
+write.table(clumpInput.Regenie.sgl, "09.preSumm/clumpInput.Regenie.sgl.tsv",
+            sep = "\t", row.names = F, col.names = T, quote = F)
+```
+
+#### 2.3.3 Merge
+
+```{r 2.3.3}
+clumpInput.Regenie <- rbind(clumpInput.Regenie.meta, clumpInput.Regenie.sgl)
+
+if(!dir.exists("09.preSumm")){dir.create("09.preSumm")}
+write.table(clumpInput.Regenie, "09.preSumm/clumpInput.Regenie.tsv",
+            sep = "\t", row.names = F, col.names = T, quote = F)
+```
+
+## 2.4 Merge
+
+```{r 2.4}
+clumpInput <- rbind(clumpInput.EMMAX, clumpInput.GCTA, clumpInput.Regenie)
+
+if(!dir.exists("09.preSumm")){dir.create("09.preSumm")}
+write.table(clumpInput, "09.preSumm/clumpInput.tsv",
+            sep = "\t", row.names = F, col.names = T, quote = F)
+```

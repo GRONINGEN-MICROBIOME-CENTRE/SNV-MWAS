@@ -1,0 +1,216 @@
+---
+title: "SNV-MWAS catelogue"
+author: "Daoming Wang"
+date: "2025/04/15"
+output:
+  html_document: 
+    theme: flatly
+    highlight: espresso
+    toc: true
+    toc_depth: 4
+    toc_float: true
+  word_document: default
+  pdf_document:
+    includes:
+      in_header: header.tex
+      keep_tex: yes
+      latex_engine: xelatex
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## 1 Preparation
+
+### 1.1 Library
+
+```{r 1.1}
+suppressMessages(source("functions.R"))
+```
+
+### 1.2 Input
+
+```{r 1.2}
+meta.EMMAX.metaAnalySig <- fread("00.rawData/mwas/s06.mergeMetaSumm.res/EMMAX/meta/meta.EMMAX.forClump.mwas", sep = "\t",header = T)
+dmp.EMMAX.sglSig <- fread("00.rawData/mwas/s06.mergeMetaSumm.res/EMMAX/dmp/dmp.EMMAX.forClump.mwas", sep = "\t",header = T)
+clump.res <- fread("00.rawData/mwas/clump/clumps.tsv", sep = "\t", header = T)
+EMMAX.perm.res <- fread("00.rawData/mwas/perm/all.perm.tsv", sep = "\t", header = T) %>% dplyr::filter(Tool=="EMMAX") 
+phenInfo<-read.table("01.cleanData/phenInfo/phenInfo.tsv", sep = "\t",header = T, check.names = F)
+speInfo<-read.table("01.cleanData/speInfo/GT_Pro.909species.info.v2.0.tsv", sep = "\t", header = T, check.names = F)
+clumpPara <- read.table("09.preSumm/clumpInput.tsv", header = T, sep = "\t",quote = "")
+snvAnno  <- fread("00.rawData/snpAnno/CDS.intergenic.other.reformat.full.max.tsv", sep = "\t", header = F)
+geneAnno.df <- read_rds("01.cleanData/annotation/geneAnno.df.rds")
+geneAnno.sim <- fread("01.cleanData/annotation/UHGG_909species.CDS.info.UniProt.simple.tsv", sep = "\t")
+```
+
+## 2 Clean table
+
+### 2.1 Clean clumping and permutation test results
+
+```{r 2.1}
+colnames(clump.res) <- c("File", "CHR", "POS", "TagSnv", "TagSnvP", "TOTAL", "NONSIG", "S0.05", "S0.01", "S0.001", "S0.0001", "S.speciesWide", "S.studyWide", "SP2.Snv")
+clumpFile           <- clump.res$File %>% str_replace_all(".*/", "") %>% str_replace_all(".clumps", "")
+clump.res$Cohort    <- sapply(strsplit(clumpFile, "__"), function(x) x[1])
+clump.res$Species   <- sapply(strsplit(clumpFile, "__"), function(x) x[2])
+clump.res$Phenotype <- sapply(strsplit(clumpFile, "__"), function(x) x[3])
+clump.res$Tool      <- sapply(strsplit(clumpFile, "__"), function(x) x[4])
+EMMAX.clump.res <- clump.res %>% dplyr::filter(Tool == "EMMAX")
+EMMAX.clump.df <- data.frame(
+  TagSnv = EMMAX.clump.res$TagSnv,
+  Tool = EMMAX.clump.res$Tool,
+  Study = EMMAX.clump.res$Cohort,
+  Phenotype = EMMAX.clump.res$Phenotype,
+  Species = EMMAX.clump.res$Species,
+  Snv = paste(EMMAX.clump.res$TagSnv, ",", EMMAX.clump.res$SP2.Snv, sep = "")
+) %>% tidyr::separate_rows(Snv, sep = ",")
+EMMAX.clump.df.key <- paste(EMMAX.clump.df$Tool, EMMAX.clump.df$Study, EMMAX.clump.df$Phenotype, EMMAX.clump.df$Snv)
+
+EMMAX.perm.res.wide<- EMMAX.perm.res %>% pivot_wider(names_from = "Study", values_from = "Perm.P")
+EMMAX.perm.res.wide$PermSigN <- rowSums(EMMAX.perm.res.wide[,6:11]<0.05, na.rm = T)
+```
+
+### 2.2 Clean meta-analysis results
+
+```{r 2.2}
+# Merge clumping results
+meta.EMMAX.metaAnalySig.key <- paste("EMMAX","meta", meta.EMMAX.metaAnalySig$Phenotype, meta.EMMAX.metaAnalySig$SNP)
+meta.EMMAX.metaAnalySig$TagSnv <- meta.EMMAX.metaAnalySig.key %>% match(EMMAX.clump.df.key) %>% EMMAX.clump.df$TagSnv[.]
+meta.EMMAX.metaAnalySig<- meta.EMMAX.metaAnalySig %>% dplyr::filter(!is.na(TagSnv))
+meta.EMMAX.metaAnalySig.tag.key <- paste("EMMAX", "meta", meta.EMMAX.metaAnalySig$Phenotype, meta.EMMAX.metaAnalySig$TagSnv)
+meta.EMMAX.metaAnalySig$key <- meta.EMMAX.metaAnalySig.tag.key
+
+# Merge permutation test results
+EMMAX.perm.meta.key <- paste(EMMAX.perm.res.wide$Tool,"meta", EMMAX.perm.res.wide$Phenotype, EMMAX.perm.res.wide$SNP)
+meta.EMMAX.metaAnalySig$Perm_nominal_sig_cohort_N <- meta.EMMAX.metaAnalySig.tag.key %>% match(EMMAX.perm.meta.key) %>% EMMAX.perm.res.wide$PermSigN[.]
+meta.EMMAX.metaAnalySig <- meta.EMMAX.metaAnalySig %>% dplyr::filter(!is.na(Perm_nominal_sig_cohort_N))
+
+# Merge significance cutoff
+meta.clumpPara <- clumpPara %>% dplyr::filter(Study=="meta")
+meta.EMMAX.metaAnalySig$SpeciesWideSigP <- paste(meta.EMMAX.metaAnalySig$Phenotype,meta.EMMAX.metaAnalySig$CHR) %>%
+  match(paste(meta.clumpPara$Phenotype, meta.clumpPara$Species)) %>%
+  meta.clumpPara$SpeciesWideSigP[.]
+
+# Select results for database
+meta.EMMAX.metaAnalySig.qc <- meta.EMMAX.metaAnalySig %>% dplyr::filter(Perm_nominal_sig_cohort_N>=2 & P<SpeciesWideSigP) # %>% dplyr::arrange(P)
+saveRDS(meta.EMMAX.metaAnalySig.qc, file = "13.catalogue/meta.EMMAX.metaAnalySig.qc.rds")
+```
+
+### 2.3 Clean DMP-only results
+
+```{r 2.3}
+# Merge clumping results
+dmp.EMMAX.sglSig.key <- paste("EMMAX","dmp", dmp.EMMAX.sglSig$Phenotype, dmp.EMMAX.sglSig$SNP)
+dmp.EMMAX.sglSig$TagSnv <- dmp.EMMAX.sglSig.key %>% match(EMMAX.clump.df.key) %>% EMMAX.clump.df$TagSnv[.]
+dmp.EMMAX.sglSig<- dmp.EMMAX.sglSig %>% dplyr::filter(!is.na(TagSnv))
+dmp.EMMAX.sglSig.tag.key <- paste("EMMAX", "dmp", dmp.EMMAX.sglSig$Phenotype, dmp.EMMAX.sglSig$TagSnv)
+dmp.EMMAX.sglSig$key <- dmp.EMMAX.sglSig.tag.key
+
+# Merge permutation test results
+EMMAX.perm.dmp.key <- paste(EMMAX.perm.res.wide$Tool,"dmp", EMMAX.perm.res.wide$Phenotype, EMMAX.perm.res.wide$SNP)
+dmp.EMMAX.sglSig$Perm_nominal_sig_cohort_N <- dmp.EMMAX.sglSig.tag.key %>% match(EMMAX.perm.dmp.key) %>% EMMAX.perm.res.wide$PermSigN[.]
+dmp.EMMAX.sglSig <- dmp.EMMAX.sglSig %>% dplyr::filter(!is.na(Perm_nominal_sig_cohort_N))
+
+# Merge significance cutoff
+dmp.clumpPara <- clumpPara %>% dplyr::filter(Study=="dmp")
+dmp.EMMAX.sglSig$SpeciesWideSigP <- paste(dmp.EMMAX.sglSig$Phenotype,dmp.EMMAX.sglSig$CHR) %>%
+  match(paste(dmp.clumpPara$Phenotype, dmp.clumpPara$Species)) %>%
+  dmp.clumpPara$SpeciesWideSigP[.]
+
+dmp.EMMAX.sglSig$SpeciesWideSigP[dmp.EMMAX.sglSig$CHR==101429 & dmp.EMMAX.sglSig$Phenotype=="BMI"] <- 1.289e-06
+dmp.EMMAX.sglSig$SpeciesWideSigP[dmp.EMMAX.sglSig$CHR==101429 & dmp.EMMAX.sglSig$Phenotype=="Weight"] <- 1.289e-06
+
+# Select results for database
+dmp.EMMAX.sglSig.qc <- dmp.EMMAX.sglSig %>% dplyr::filter(Perm_nominal_sig_cohort_N>=1 & P<SpeciesWideSigP) # %>% dplyr::arrange(P)
+saveRDS(dmp.EMMAX.sglSig.qc, file = "13.catalogue/dmp.EMMAX.sglSig.qc.rds")
+```
+
+## 3 Database main table
+
+### 3.1 Meta-analysis
+
+```{r 3.1}
+meta.EMMAX.metaAnalySig.qc <- readRDS("13.catalogue/meta.EMMAX.metaAnalySig.qc.rds")
+meta.geneAnno <- meta.EMMAX.metaAnalySig.qc$Gene %>% match(geneAnno.sim$ID) %>% geneAnno.sim[.,]
+meta.EMMAX.metaAnalySig.qc.anno <- cbind(meta.EMMAX.metaAnalySig.qc, meta.geneAnno[,-1])
+
+meta.db <- meta.EMMAX.metaAnalySig.qc.anno %>% dplyr::select(c(1:9,11:15,18:21,23,24,25:31))
+meta.db$StudyWideSigP  <- 5.42E-11
+meta.db$SpeciesWideSig <- meta.db$P < meta.db$SpeciesWideSigP
+meta.db$StudyWideSig   <- meta.db$P < meta.db$StudyWideSigP
+meta.db$SpeciesNameID <- meta.db$CHR %>% match(speInfo$`Species ID`) %>% speInfo$NameID[.]
+meta.db$ClassificationGTDBtk <- meta.db$CHR %>% match(speInfo$`Species ID`) %>% speInfo$classification[.]
+meta.db$IsTagSnv <- meta.db$SNP==meta.db$TagSnv
+meta.db$SnvAnnotation <- meta.db$SNP %>% match(snvAnno$V2) %>% snvAnno$V14[.]
+meta.db$Study <- "Meta-analysis"
+
+colnames(meta.db) <- c(
+  "Algorithm", "Phenotype", "SpeciesID", "SNV", "BP", "Allele1", "Allele2", "Allele1Frequency","Allele2Frequency",
+  "SampleNumber", "EffectSize", "SE", "P", "Log10P", "Gene", "GeneProduct", "SnvType", "ClumpingTagSnv", 
+  "PermutationTestSignificantCohortNumber", "CutoffSpeciesWideSigP", 
+  "RefSeq", "UniParc", "UniRef100", "UniRef90", "UniRef50", "Motif", "Pfam" , 
+  "CutoffStudyWideSigP", "SpeciesWideSig", "StudyWideSig", 
+  "SpeciesNameID", "ClassificationGTDBtk","IsTagSnv", "SnvAnnotation", "Study")
+
+col.order <- c("Study","Phenotype","ClassificationGTDBtk", "SpeciesNameID", "SpeciesID", "SNV", "BP", "Allele1", "Allele2", "Allele1Frequency","Allele2Frequency",
+  "SampleNumber", "EffectSize", "SE", "P", "Log10P",
+  "Gene", "GeneProduct","RefSeq", "UniParc", "UniRef100", "UniRef90", "UniRef50", "Motif", "Pfam",
+  "SnvType", "SnvAnnotation","IsTagSnv","ClumpingTagSnv", 
+  "PermutationTestSignificantCohortNumber", "CutoffSpeciesWideSigP", "CutoffStudyWideSigP", "SpeciesWideSig", "StudyWideSig", "Algorithm")
+
+meta.db <- meta.db %>% dplyr::select(all_of(col.order))
+
+if(!dir.exists("13.catalogue")){dir.create("13.catalogue")}
+write.table(meta.db, "13.catalogue/meta.db.tsv",sep = "\t", row.names = F, col.names = T, quote = F)
+saveRDS(meta.db, file = "13.catalogue/meta.db.rds")
+```
+
+### 3.2 DMP-only results
+
+```{r 3.2}
+dmp.EMMAX.sglSig.qc <- readRDS("13.catalogue/dmp.EMMAX.sglSig.qc.rds")
+dmp.geneAnno <- dmp.EMMAX.sglSig.qc$Gene %>% match(geneAnno.sim$ID) %>% geneAnno.sim[.,]
+dmp.EMMAX.sglSig.qc.anno <- cbind(dmp.EMMAX.sglSig.qc, dmp.geneAnno[,-1])
+
+dmp.db <- dmp.EMMAX.sglSig.qc.anno %>% dplyr::select(c(1:9,11:15,18:21,23,24,25:31))
+dmp.db$StudyWideSigP  <- 5.42E-11
+dmp.db$SpeciesWideSig <- dmp.db$P < dmp.db$SpeciesWideSigP
+dmp.db$StudyWideSig   <- dmp.db$P < dmp.db$StudyWideSigP
+dmp.db$SpeciesNameID <- dmp.db$CHR %>% match(speInfo$`Species ID`) %>% speInfo$NameID[.]
+dmp.db$ClassificationGTDBtk <- dmp.db$CHR %>% match(speInfo$`Species ID`) %>% speInfo$classification[.]
+dmp.db$IsTagSnv <- dmp.db$SNP==dmp.db$TagSnv
+dmp.db$SnvAnnotation <- dmp.db$SNP %>% match(snvAnno$V2) %>% snvAnno$V14[.]
+dmp.db$Study <- "DMP"
+
+colnames(dmp.db) <- c(
+  "Algorithm", "Phenotype", "SpeciesID", "SNV", "BP", "Allele1", "Allele2", "Allele1Frequency","Allele2Frequency",
+  "SampleNumber", "EffectSize", "SE", "P", "Log10P", "Gene", "GeneProduct", "SnvType", "ClumpingTagSnv", 
+  "PermutationTestSignificantCohortNumber", "CutoffSpeciesWideSigP",
+  "RefSeq", "UniParc", "UniRef100", "UniRef90", "UniRef50", "Motif", "Pfam",
+  "CutoffStudyWideSigP", "SpeciesWideSig", "StudyWideSig", 
+  "SpeciesNameID", "ClassificationGTDBtk","IsTagSnv", "SnvAnnotation", "Study")
+
+col.order <- c("Study","Phenotype","ClassificationGTDBtk", "SpeciesNameID", "SpeciesID", "SNV", "BP", "Allele1", "Allele2", "Allele1Frequency","Allele2Frequency",
+  "SampleNumber", "EffectSize", "SE", "P", 
+  "Log10P","Gene", "GeneProduct", "RefSeq", "UniParc", "UniRef100", "UniRef90", "UniRef50", "Motif", "Pfam",
+  "SnvType", "SnvAnnotation","IsTagSnv","ClumpingTagSnv", 
+  "PermutationTestSignificantCohortNumber", "CutoffSpeciesWideSigP", "CutoffStudyWideSigP", "SpeciesWideSig", "StudyWideSig", "Algorithm")
+
+dmp.db <- dmp.db %>% dplyr::select(all_of(col.order))
+
+if(!dir.exists("13.catalogue")){dir.create("13.catalogue")}
+write.table(dmp.db, "13.catalogue/dmp.db.tsv",sep = "\t", row.names = F, col.names = T, quote = F)
+saveRDS(dmp.db, file = "13.catalogue/dmp.db.rds")
+```
+
+### Merge
+
+```{r 3.3}
+meta.db <- readRDS("13.catalogue/meta.db.rds")
+dmp.db <- readRDS("13.catalogue/dmp.db.rds")
+
+db <- rbind(meta.db, dmp.db) %>% dplyr::select(-c("Algorithm"))
+write.table(db, "13.catalogue/snvMwas.db.tsv", sep = "\t", row.names = F, col.names = T, quote = F)
+write.table(db, "13.catalogue/snvMwas.db.csv", sep = ",", row.names = F, col.names = T, quote = T)
+saveRDS(db, file = "13.catalogue/snvMwas.db.rds")
+```

@@ -1,0 +1,828 @@
+---
+title: "SNV-MWAS catelogue"
+author: "Daoming Wang"
+date: "2025/04/15"
+output:
+  html_document: 
+    theme: flatly
+    highlight: espresso
+    toc: true
+    toc_depth: 4
+    toc_float: true
+  word_document: default
+  pdf_document:
+    includes:
+      in_header: header.tex
+      keep_tex: yes
+      latex_engine: xelatex
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## 1 Preparation
+
+### 1.1 Library
+
+```{r 1.1}
+suppressMessages(source("functions.R"))
+```
+
+### 1.2 Input
+
+```{r 1.2}
+phenInfo<-read.table("01.cleanData/phenInfo/phenInfo.tsv", sep = "\t",header = T, check.names = F)
+
+setRes.raw  <- fread("00.rawData/setAssoc/meta.fastbat.tsv", sep = "\t", header = T)
+setStat.raw <- fread("00.rawData/setAssoc/set.chr_count.tsv", sep = "\t", header = T)
+
+go.term <- fread("01.cleanData/annotation/GO.term.tsv", sep = "\t", header = T)
+panther.df <- read_rds("01.cleanData/annotation/panther.df.rds")
+
+meta.EMMAX.metaAnalySig.qc <- fread("11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.tsv",sep = "\t", header = T, check.names = F)
+meta.EMMAX.metaAnalySig.qc.tag <- fread("11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.tag.tsv",sep = "\t", header = T, check.names = F)
+
+gene.go <- read.table("01.cleanData/annotation/gene_go_correspondence.tsv", sep = "\t", header = T)
+gene.panther <- read.table("01.cleanData/annotation/gene_panther_correspondence.tsv", sep = "\t", header = T)
+
+go_nochild <- read.table("00.rawData/setAssoc/go_no_children_terms_is_a_part_of.tsv", sep = "\t", header = T, quote = "")
+```
+
+## 2 Clean table
+
+### 2.1 Clean set-based association stats
+
+```{r 2.1}
+colnames(setStat.raw)[1] <- "File"
+setStat.raw$File <- setStat.raw$File %>% str_replace_all(".*/meta.", "") %>% str_replace_all(".set.chr_count", "")
+setStat.raw <- setStat.raw %>% 
+  tibble::add_column(
+    Phenotype = setStat.raw$File %>% sub("\\.[^.]*$", "", .), .after = 1)
+
+setStat.raw <- setStat.raw %>% 
+  tibble::add_column(
+    SetType = setStat.raw$File %>% str_replace_all(".*\\.", ""), .after = 2)
+```
+
+### 2.2 Clean set-based association results
+
+```{r 2.2}
+colnames(setRes.raw)[1] <- "File"
+setRes.raw$File <- setRes.raw$File %>% str_replace_all(".*/meta.", "") %>% str_replace_all(".fastbat", "")
+setRes.raw <- setRes.raw %>% 
+  tibble::add_column(
+    Phenotype = setRes.raw$File %>% sub("\\.[^.]*$", "", .), .after = 1)
+
+setRes.raw <- setRes.raw %>% 
+  tibble::add_column(
+    SetType = setRes.raw$File %>% str_replace_all(".*\\.", ""), .after = 2)
+
+setStat.raw.match <- paste(setRes.raw$File,setRes.raw$Set) %>%
+  match(paste(setStat.raw$File,setStat.raw$Set)) %>%
+  setStat.raw[.,]
+setRes.raw <- data.frame(setRes.raw, setStat.raw.match[,5:7])
+
+if(!dir.exists("14.setAssoc")){dir.create("14.setAssoc")}
+#saveRDS(setRes.raw, "14.setAssoc/setRes.raw.rds")
+
+setRes.raw <- read_rds("14.setAssoc/setRes.raw.rds")
+setRes.raw$LOG10P <- -log10(setRes.raw$Pvalue)
+
+# Split sets
+setRes.gene    <- setRes.raw %>% dplyr::filter(SetType=="gene" & Total_SNPs >= 3)
+setRes.PANTHER <- setRes.raw %>% dplyr::filter(SetType=="PANTHER" ) # & Chr_count >= 3 & Median_SNPs_per_Chr >=10 & (str_detect(.$Set, "\\:"))
+setRes.Go      <- setRes.raw %>% dplyr::filter(SetType=="Go") #  & Chr_count >= 3 & Median_SNPs_per_Chr >=10
+
+# save set results
+saveRDS(setRes.gene, "14.setAssoc/setRes.gene.rds")
+saveRDS(setRes.PANTHER, "14.setAssoc/setRes.PANTHER.rds")
+saveRDS(setRes.Go, "14.setAssoc/setRes.Go.rds")
+```
+
+### 2.4 Clean Go set
+
+```{r 2.4}
+setRes.Go$Pvalue[setRes.Go$Pvalue <= 1.00e-310] <- 1.00e-310
+setRes.Go <- setRes.Go %>% tibble::add_column(GoType = match(setRes.Go$Set, go.term$GO_ID) %>% go.term$Type[.], .after = 3)
+setRes.Go <- setRes.Go %>% tibble::add_column(GoName = match(setRes.Go$Set, go.term$GO_ID) %>% go.term$Name[.], .after = 5)
+
+## filter out GO terms with child nodes
+setRes.Go <- setRes.Go[setRes.Go$Set %in% go_nochild$go_id,]
+##
+
+setRes.Go$FDR <- p.adjust(setRes.Go$Pvalue, method = "BH")
+setRes.Go$Bonferroni <- p.adjust(setRes.Go$Pvalue, method = "bonferroni")
+
+# Sets showing the highest number of associated phenotypes
+setRes.Go.sig <- setRes.Go %>% dplyr::filter(Bonferroni < 0.05) %>% dplyr::arrange(Pvalue)
+
+saveRDS(setRes.Go.sig, "14.setAssoc/setRes.Go.sig.rds")
+
+setRes.Go.sig.set.count <- table(setRes.Go.sig$Set) %>% as.data.frame() %>% dplyr::arrange(desc(Freq))
+setRes.Go.sig.set.count<-setRes.Go.sig.set.count%>%tibble::add_column(GoType = match(setRes.Go.sig.set.count$Var1, go.term$GO_ID) %>% go.term$Type[.], .before = 1)
+setRes.Go.sig.set.count<-setRes.Go.sig.set.count%>%tibble::add_column(GoName = match(setRes.Go.sig.set.count$Var1, go.term$GO_ID) %>% go.term$Name[.], .after  = 2)
+
+
+# Show distribution of GO result P values
+pdf("14.setAssoc/setRes.Go.Pvalue.histogram.pdf", width = 6, height = 4)
+ggplot(setRes.Go, aes(x = Pvalue)) +
+  geom_histogram(binwidth = 0.02, fill = "#4dbbd5", alpha = 0.7) +
+  labs(x = "P value", y = "Count") +
+  theme_linedraw()
+dev.off()
+```
+
+### 2.5 Clean PANTHER set
+
+```{r 2.5}
+setRes.PANTHER$Pvalue[setRes.PANTHER$Pvalue <= 1.00e-310] <- 1.00e-310
+setRes.PANTHER <- setRes.PANTHER %>% tibble::add_column(PantherName = match(setRes.PANTHER$Set, panther.df$PANTHER_ID) %>% panther.df$Name[.], .after = 4)
+setRes.PANTHER$FDR <- p.adjust(setRes.PANTHER$Pvalue, method = "BH")
+setRes.PANTHER$Bonferroni <- p.adjust(setRes.PANTHER$Pvalue, method = "bonferroni")
+
+setRes.PANTHER.sig <- setRes.PANTHER %>% dplyr::filter(Bonferroni < 0.05) %>% dplyr::arrange(Pvalue)
+saveRDS(setRes.PANTHER.sig, "14.setAssoc/setRes.PANTHER.sig.rds")
+```
+
+### 2.6 Count of significant results
+
+```{r 2.6}
+## Use native significant set-based results only (no SNV-level intersection)
+setRes.Go.sig.tmp <- setRes.Go.sig %>%
+  dplyr::mutate(
+    SubType = paste0("GO:", GoType),
+    SetName = GoName
+  )
+
+setRes.PANTHER.sig.tmp <- setRes.PANTHER.sig %>%
+  dplyr::mutate(
+    SubType = "PANTHER",
+    SetName = PantherName
+  )
+
+## Merge
+setRes.sig.setAssoc <- dplyr::bind_rows(setRes.Go.sig.tmp, setRes.PANTHER.sig.tmp)
+saveRDS(setRes.sig.setAssoc, "14.setAssoc/setRes.sig.setAssoc.rds")
+write.table(setRes.sig.setAssoc, "14.setAssoc/setRes.sig.setAssoc.tsv", sep = "\t", row.names = F, col.names = T, quote = F)
+
+setRes.sig.setAssoc.count.long <- table(setRes.sig.setAssoc$Phenotype, setRes.sig.setAssoc$SubType) %>% as.data.frame()
+colnames(setRes.sig.setAssoc.count.long) <- c("Phenotype", "FunctionSet", "Number")
+setRes.sig.setAssoc.count.long$FunctionSet <- 
+  factor(setRes.sig.setAssoc.count.long$FunctionSet,
+         levels = c("PANTHER", "GO:Biological process", "GO:Molecular function", "GO:Cellular component"))
+write.table(setRes.sig.setAssoc.count.long, "14.setAssoc/setRes.sig.setAssoc.count.long.tsv", sep = "\t", row.names = F, col.names = T, quote = F)
+
+category_colors <- c(
+  "Anthropology" = "#257CB2",
+  "CurrentExposure" = "#E93E3F",
+  "Diet" = "#4F9F3B",
+  "EarlyLifeExposure" = "#FE8B15",
+  "Metabolite" = "#73489F",
+  "GeographySocioeconomics" = "#A6CEE3",
+  "HealthDisease" = "#F68181",
+  "MedicalMeasurement" = "#A5D981",
+  "MedicationUse" = "#F7F599",
+  "Stool" = "#10aec2"
+)
+
+# Create mapping between Phenotype and Class
+phenotype_class_mapping <- setNames(phenInfo$Class, phenInfo$UnifiedName)
+
+# Sort Phenotypes by total Number
+df_sorted <- setRes.sig.setAssoc.count.long %>%
+  dplyr::group_by(Phenotype) %>%
+  dplyr::summarise(total = sum(Number)) %>%
+  dplyr::arrange(desc(total))
+
+# Convert Phenotype to factor to maintain order
+setRes.sig.setAssoc.count.long$Phenotype <- factor(setRes.sig.setAssoc.count.long$Phenotype, 
+                                                         levels = df_sorted$Phenotype)
+pdf("14.setAssoc/setRes.sig.setAssoc.count.barplot.pdf", width = 10, height = 4)
+ggplot(setRes.sig.setAssoc.count.long, aes(x = Phenotype, y = Number, fill = FunctionSet)) +
+  geom_bar(stat = "identity", position = "stack")+
+  scale_fill_manual(values = c(
+    "PANTHER" = ggsci::pal_npg()(n=8)[5], 
+    "GO:Biological process" = ggsci::pal_npg()(n=8)[2],
+    "GO:Molecular function" = ggsci::pal_npg()(n=8)[3],
+    "GO:Cellular component" = ggsci::pal_npg()(n=8)[4])) +
+  scale_y_continuous(expand = c(0,0)) +
+  theme_classic() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, 
+                               colour = sapply(levels(setRes.sig.setAssoc.count.long$Phenotype), 
+                                               function(x) category_colors[phenotype_class_mapping[x]])),
+    plot.title = element_text(hjust = 0.5),
+    legend.position = "top"
+  ) +
+  labs(title = NULL,x = NULL,y = "Set number",
+       fill = "Functional set"
+  )
+dev.off()
+
+pdf("14.setAssoc/setRes.sig.setAssoc.pie.pdf", width = 7, height = 7)
+simple_pie(as.character(setRes.sig.setAssoc$SubType), mycol = ggsci::pal_npg()(n=8)[c(5,2,3,4)])
+dev.off()
+```
+
+## 3 Visualization
+
+### 3.1 GO
+
+```{r 3.1}
+setRes.sig.setAssoc <- readRDS("14.setAssoc/setRes.sig.setAssoc.rds")
+
+# Number of GO terms significantly associated with phenotypes
+length(unique(setRes.sig.setAssoc$Set[setRes.sig.setAssoc$SetType=="Go"]))
+
+# Number of PANTHER terms significantly associated with phenotypes
+length(unique(setRes.sig.setAssoc$Set[setRes.sig.setAssoc$SetType=="PANTHER"]))
+
+if(!dir.exists("14.setAssoc")){dir.create("14.setAssoc")}
+
+setRes.Go_bp.sig <- setRes.Go.sig %>% dplyr::filter(GoType=="Biological process")
+p_go_Bp<-ggplot(setRes.Go_bp.sig, aes(x = Chr_count, y = LOG10P)) +
+  geom_point(aes(size = Median_SNPs_per_Chr),shape = 21, alpha = 0.4,colour = adjustcolor("white", alpha.f = 0), fill = "#2775b6",stroke = 0.2) +
+  scale_x_continuous(expand = c(0, 0)) +
+  scale_y_continuous(expand = c(0, 0)) +
+  xlab("Number of species in set")+
+  ylab("-log10(P)")+
+  theme_bw()+
+  theme(legend.position = "bottom")
+
+setRes.Go_mf.sig <- setRes.Go.sig %>% dplyr::filter(GoType=="Molecular function")
+p_go_mf <- ggplot(setRes.Go_mf.sig, aes(x = Chr_count, y = LOG10P)) +
+  geom_point(aes(size = Median_SNPs_per_Chr),shape = 21, alpha = 0.4,colour = adjustcolor("white", alpha.f = 0), fill = "#207f4c",stroke = 0.2) +
+  scale_x_continuous(expand = c(0, 0)) +
+  scale_y_continuous(expand = c(0, 0)) +
+  xlab("Number of species in set")+
+  ylab("-log10(P)")+
+  theme_bw()+
+  theme(legend.position = "bottom")
+
+setRes.Go_cc.sig <- setRes.Go.sig %>% dplyr::filter(GoType=="Cellular component")
+p_go_cc <- ggplot(setRes.Go_cc.sig, aes(x = Chr_count, y = LOG10P)) +
+  geom_point(aes(size = Median_SNPs_per_Chr),shape = 21, alpha = 0.2,colour = adjustcolor("white", alpha.f = 0), fill = "#ec2d7a",stroke = 0.2) +
+  scale_x_continuous(expand = c(0, 0)) +
+  scale_y_continuous(expand = c(0, 0)) +
+  xlab("Number of species in set")+
+  ylab("-log10(P)")+
+  theme_bw()+
+  theme(legend.position = "bottom")
+
+pdf("14.setAssoc/setRes.Go.scatter.pdf",width = 15,height = 5.5)
+ggarrange(p_go_Bp, p_go_mf, p_go_cc, 
+          # labels = c("A", "B","C", "D"),
+          ncol = 3,align = 'hv')
+dev.off()
+```
+
+### 3.2 Highlight results
+
+```{r 3.2}
+# Age
+setRes.sig.setAssoc.age.highlight <- 
+  setRes.sig.setAssoc %>%
+  dplyr::filter(Phenotype == "Age") %>%
+  dplyr::filter(stringr::str_detect(SetName, "(?i).*(glutathione|biotin|phenylalanine |(thiamine|aromatic|riboflavin|pantothenate|cobalamin).*(biosynt|metaboli).*)")) %>%
+    dplyr::filter(!(SubType == "PANTHER" & grepl(":SF", Set))) %>%
+    dplyr::arrange(
+    factor(SubType, levels = c("PANTHER", "GO:Biological process", "GO:Molecular function", "GO:Cellular component")),
+    Pvalue
+  )
+
+setRes.sig.setAssoc.age.highlight$Label <- paste(setRes.sig.setAssoc.age.highlight$SetName, " [",setRes.sig.setAssoc.age.highlight$Set,"]",sep = "")
+
+# Color mapping for SubType (consistent across plots)
+subtype_colors <- c(
+  "PANTHER" = ggsci::pal_npg()(n=8)[5],
+  "GO:Biological process" = ggsci::pal_npg()(n=8)[2],
+  "GO:Molecular function" = ggsci::pal_npg()(n=8)[3],
+  "GO:Cellular component" = ggsci::pal_npg()(n=8)[4]
+)
+
+# Map label -> color based on SubType
+age_label_colors <- setRes.sig.setAssoc.age.highlight %>%
+  dplyr::select(Label, SubType) %>%
+  dplyr::distinct() %>%
+  dplyr::mutate(col = subtype_colors[SubType]) %>%
+  { setNames(.$col, .$Label) }
+
+p_set_age <- ggplot(setRes.sig.setAssoc.age.highlight, aes(x=Label, y=-log10(Pvalue),colour  = SubType,fill = SubType)) +
+  geom_segment(aes(x=Label, xend=Label, y=0, yend=-log10(Pvalue))) +
+  geom_point(aes(size = Total_SNPs), alpha=1) +
+  scale_x_discrete(limits = rev(setRes.sig.setAssoc.age.highlight$Label))+
+  scale_colour_manual(values = c(
+    "PANTHER" = ggsci::pal_npg()(n=8)[5], 
+    "GO:Biological process" = ggsci::pal_npg()(n=8)[2],
+    "GO:Molecular function" = ggsci::pal_npg()(n=8)[3],
+    "GO:Cellular component" = ggsci::pal_npg()(n=8)[4]))+
+  scale_fill_manual(values = c(
+    "PANTHER" = ggsci::pal_npg()(n=8)[5], 
+    "GO:Biological process" = ggsci::pal_npg()(n=8)[2],
+    "GO:Molecular function" = ggsci::pal_npg()(n=8)[3],
+    "GO:Cellular component" = ggsci::pal_npg()(n=8)[4]))+
+  theme_light() +
+  coord_flip() +
+  theme(
+    axis.text.y = element_text(
+      colour = age_label_colors[levels(setRes.sig.setAssoc.age.highlight$Label)]
+    ),
+    panel.grid.major.y = element_blank(),
+    panel.border = element_blank(),
+    axis.ticks.y = element_blank(),
+    legend.position = "bottom"
+  )+
+  labs(title = NULL,x = NULL,y = "-log10(P)",
+       fill = "SubType"
+  )
+
+# Cardiometabolic traits
+cmd.phen <- c("Glucose", "HbA1c", "SBP", "DBP", "Leukocytes", "hsCRP", "BMI", "WaistCircumference", "WHR", "TC", "HDL", "LDL", "TG")
+
+setRes.sig.setAssoc.cmd.highlight <- 
+  setRes.sig.setAssoc %>% 
+  dplyr::filter(Phenotype %in% cmd.phen) %>%
+  dplyr::filter(stringr::str_detect(SetName, "(?i).*(choloylglycine|choline trimethylamine|(glucose|lipid|tryptophan|steroid|acetate|carbohydrate|homocysteine).*(biosynt|metaboli).*)")) %>%
+  dplyr::filter(!(SubType == "PANTHER" & grepl(":SF", Set))) %>%
+  dplyr::arrange(
+    factor(SubType, levels = c("PANTHER", "GO:Biological process", "GO:Molecular function", "GO:Cellular component")),
+    factor(Phenotype, levels = cmd.phen)
+  )
+
+setRes.sig.setAssoc.cmd.highlight$Label <- paste(setRes.sig.setAssoc.cmd.highlight$SetName, " [",setRes.sig.setAssoc.cmd.highlight$Set,"]",sep = "")
+
+# Map set label -> color based on SubType (one color per functional set)
+cmd_label_colors <- setRes.sig.setAssoc.cmd.highlight %>%
+  dplyr::select(Label, SubType) %>%
+  dplyr::distinct() %>%
+  dplyr::mutate(col = subtype_colors[SubType]) %>%
+  { setNames(.$col, .$Label) }
+
+p_set_cmd <-ggplot(setRes.sig.setAssoc.cmd.highlight, aes(x = Phenotype, y = Label, fill = -log10(Pvalue)))+
+  geom_point(aes(size = Total_SNPs),col = "white", stroke = 1, shape = 21)+
+  scale_x_discrete(limits = cmd.phen[cmd.phen%in%unique(setRes.sig.setAssoc.cmd.highlight$Phenotype)])+
+  scale_y_discrete(limits = rev(unique(setRes.sig.setAssoc.cmd.highlight$Label)))+
+  scale_fill_gradientn(colours = wes_palette("Zissou1", 100, type = "continuous"))+
+  theme_minimal()+
+  theme(
+    axis.text.y = element_text(
+      colour = cmd_label_colors[rev(unique(setRes.sig.setAssoc.cmd.highlight$Label))]
+    ),
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    plot.title = element_text(hjust = 0.5),
+    legend.position = "bottom"
+  )+
+  labs(title = NULL,x = NULL,y = NULL
+  )
+
+
+pdf("14.setAssoc/set.highlight.dot.v2.0.pdf",width = 14,height = 5.5)
+ggarrange(p_set_age, p_set_cmd, 
+          # labels = c("A", "B","C", "D"),
+          ncol = 2,align = 'h', widths = c(1, 1))
+dev.off()  
+```
+
+## 4 Cross-species signals
+
+### 4.1 Cross-species Gene Family Enrichment Analysis
+```{r 4}
+# Load required data
+setRes.gene <- readRDS("14.setAssoc/setRes.gene.rds")
+setRes.sig.setAssoc <- readRDS("14.setAssoc/setRes.sig.setAssoc.rds")
+setRes.sig.setAssoc.panther <- setRes.sig.setAssoc %>% dplyr::filter(SetType == "PANTHER")
+setRes.gene$Pvalue[setRes.gene$Pvalue <= 1.00e-310] <- 1.00e-310
+setRes.gene$FDR <- p.adjust(setRes.gene$Pvalue, method = "fdr")
+# Load gene-panther mapping and species information
+gene.panther <- read.table("01.cleanData/annotation/gene_panther_correspondence.tsv", sep = "\t", header = T)
+panther.df <- readRDS("01.cleanData/annotation/panther.df.rds")
+
+# Extract species information from gene IDs
+# Assuming gene IDs follow pattern: speciesID_geneID
+setRes.sig.setAssoc.panther$Species <- gsub("_.*", "", setRes.sig.setAssoc.panther$TopSNP)
+
+# Create cross-species enrichment analysis using proportion-based approach
+# For each PANTHER family-phenotype pair:
+#   m = number of species where the family exists
+#   n = number of species where the family is significant (at least one gene)
+#   ratio = n/m
+# Then calculate background as mean(n/m) across all pairs
+# Finally test if each pair's n/m is significantly higher than background
+crossSpeciesEnrichment <- function(gene_assoc_data, panther_set_data, gene_panther_mapping, species_info, panther_annotations, significance_method = "FDR") {
+  
+  # Load progress bar library
+  if (!require(progress, quietly = TRUE)) {
+    install.packages("progress", quiet = TRUE)
+    library(progress)
+  }
+  
+  cat("Step 1/6: Preparing gene-level data with species information...\n")
+  
+  # Step 1: Prepare gene-level data with species and PANTHER family information
+  # Extract species from gene ID (assuming format: speciesID_geneID)
+  gene_assoc_with_species <- gene_assoc_data %>%
+    dplyr::mutate(
+      Species = gsub("_.*", "", Set),  # Extract species from gene ID
+      Gene_ID = Set  # Gene ID is in the Set column
+    ) %>%
+    dplyr::filter(!is.na(Species))
+  
+  cat("  - Extracted species from", nrow(gene_assoc_with_species), "genes\n")
+  
+  cat("Step 2/6: Mapping genes to PANTHER families...\n")
+  
+  # Step 2: Map genes to PANTHER families
+  gene_panther_mapped <- gene_assoc_with_species %>%
+    dplyr::left_join(gene.panther, by = c("Gene_ID" = "Gene_ID"), relationship = "many-to-many") %>%
+    dplyr::filter(!is.na(Panther_ID)) %>%
+    dplyr::mutate(
+      PantherFamily = Panther_ID,
+      PhenoFamily = paste(Phenotype, PantherFamily, sep = "_")
+    ) %>%
+    dplyr::filter(grepl("^PTHR[0-9]+", PantherFamily))
+  
+  cat("  - Mapped", nrow(gene_panther_mapped), "genes to PANTHER families\n")
+  
+  cat("Step 3/6: Applying significance threshold...\n")
+  
+  # Step 3: Apply significance threshold
+  if ("FDR" %in% colnames(gene_panther_mapped) && significance_method == "FDR") {
+    gene_panther_mapped <- gene_panther_mapped %>%
+      dplyr::mutate(SignificantFlag = !is.na(FDR) & FDR < 0.05)
+    cat("  - Using FDR < 0.05 threshold\n")
+  } else if (significance_method == "Bonferroni") {
+    bonferroni_threshold <- 0.05 / nrow(gene_panther_mapped)
+    gene_panther_mapped <- gene_panther_mapped %>%
+      dplyr::mutate(SignificantFlag = !is.na(Pvalue) & Pvalue < bonferroni_threshold)
+    cat("  - Using Bonferroni correction threshold (nominal P <", signif(bonferroni_threshold, 3), ")\n")
+  } else {
+    gene_panther_mapped <- gene_panther_mapped %>%
+      dplyr::mutate(SignificantFlag = !is.na(Pvalue) & Pvalue < 0.05)
+    cat("  - Using nominal P < 0.05 threshold\n")
+  }
+  
+  cat("  - Found", sum(gene_panther_mapped$SignificantFlag, na.rm = TRUE), "significant gene associations\n")
+  
+  cat("Step 4/6: Calculating species-level statistics for each PANTHER family-phenotype pair...\n")
+  
+  # Step 4: For each PANTHER family-phenotype pair, calculate:
+  # m = total number of species where the family exists
+  # n = number of species where at least one gene is significant
+  
+  family_phenotype_stats <- gene_panther_mapped %>%
+    dplyr::group_by(Phenotype, PantherFamily) %>%
+    dplyr::summarise(
+      # m: total species with this family
+      total_species_with_family = length(unique(Species)),
+      
+      # n: species where at least one gene is significant
+      species_with_significant = length(unique(Species[SignificantFlag == TRUE])),
+      
+      # Total genes in this family-phenotype combination
+      total_genes = n(),
+      
+      # Total significant genes
+      total_significant_genes = sum(SignificantFlag, na.rm = TRUE),
+      
+      # List of all species
+      all_species_list = paste(unique(Species), collapse = ";"),
+      
+      # List of species with significant associations
+      significant_species_list = paste(unique(Species[SignificantFlag == TRUE]), collapse = ";"),
+      
+      # List of significant genes
+      significant_genes_list = paste(unique(Gene_ID[SignificantFlag == TRUE]), collapse = ";"),
+      
+      # P-value statistics for significant genes
+      min_pvalue = ifelse(any(SignificantFlag), min(Pvalue[SignificantFlag], na.rm = TRUE), NA),
+      mean_pvalue = ifelse(any(SignificantFlag), mean(Pvalue[SignificantFlag], na.rm = TRUE), NA),
+      median_pvalue = ifelse(any(SignificantFlag), median(Pvalue[SignificantFlag], na.rm = TRUE), NA),
+      
+      .groups = 'drop'
+    ) %>%
+    # Calculate the proportion n/m
+    dplyr::mutate(
+      significance_proportion = species_with_significant / total_species_with_family
+    ) %>%
+    # Filter to keep only pairs with at least one significant species
+    dplyr::filter(species_with_significant > 0)
+  
+  cat("  - Calculated statistics for", nrow(family_phenotype_stats), "PANTHER family-phenotype pairs\n")
+  cat("  - Proportion range: [", 
+      round(min(family_phenotype_stats$significance_proportion, na.rm = TRUE), 3), ", ",
+      round(max(family_phenotype_stats$significance_proportion, na.rm = TRUE), 3), "]\n", sep = "")
+  
+  cat("Step 5/6: Calculating background significance proportion...\n")
+  
+  # Step 5: Calculate background as the mean of all n/m ratios
+  background_proportion <- mean(family_phenotype_stats$significance_proportion, na.rm = TRUE)
+  median_proportion <- median(family_phenotype_stats$significance_proportion, na.rm = TRUE)
+  
+  cat("  - Background (mean) significance proportion:", round(background_proportion, 4), "\n")
+  cat("  - Median significance proportion:", round(median_proportion, 4), "\n")
+  
+  cat("Step 6/6: Testing enrichment using binomial test...\n")
+  
+  # Step 6: For each family-phenotype pair, test if n/m is significantly higher than background
+  # Use binomial test: given m trials with background probability p, is observing n successes significant?
+  
+  pb <- progress_bar$new(
+    format = "  Testing [:bar] :percent (:current/:total) in :elapsed ETA: :eta",
+    total = nrow(family_phenotype_stats), clear = FALSE, width = 80, show_after = 0
+  )
+  
+  enrichment_results <- family_phenotype_stats %>%
+    dplyr::rowwise() %>%
+    dplyr::mutate(
+      # Binomial test: is the proportion significantly higher than background?
+      pvalue_binomial = binom.test(
+        x = species_with_significant,
+        n = total_species_with_family,
+        p = background_proportion,
+        alternative = "greater"
+      )$p.value,
+      
+      # Enrichment ratio compared to background
+      enrichment_ratio = significance_proportion / background_proportion,
+      
+      # Difference from background
+      proportion_difference = significance_proportion - background_proportion
+    ) %>%
+    dplyr::ungroup()
+  
+  pb$tick(nrow(family_phenotype_stats))
+  
+  # Multiple testing correction
+  enrichment_results <- enrichment_results %>%
+    dplyr::mutate(
+      FDR_cross_species = p.adjust(pvalue_binomial, method = "fdr"),
+      Bonferroni_cross_species = p.adjust(pvalue_binomial, method = "bonferroni")
+    )
+  
+  cat("  - Completed", nrow(enrichment_results), "binomial tests\n")
+  
+  # Add PANTHER family annotations
+  enrichment_results_annotated <- enrichment_results %>%
+    dplyr::left_join(panther_annotations, by = c("PantherFamily" = "PANTHER_ID")) %>%
+    dplyr::mutate(background_proportion = background_proportion) %>%  # Add background as a column
+    dplyr::select(
+      Phenotype, PantherFamily, Name,
+      total_species_with_family, species_with_significant, significance_proportion,
+      background_proportion,
+      enrichment_ratio, proportion_difference,
+      total_genes, total_significant_genes,
+      all_species_list, significant_species_list, significant_genes_list,
+      min_pvalue, mean_pvalue, median_pvalue,
+      pvalue_binomial, FDR_cross_species, Bonferroni_cross_species,
+      everything()
+    ) %>%
+    dplyr::arrange(FDR_cross_species, desc(enrichment_ratio))
+  
+  # Filter significant results
+  significant_cross_species <- enrichment_results_annotated %>%
+    dplyr::filter(FDR_cross_species < 0.05)
+  
+  cat("\n✅ Cross-species enrichment analysis completed!\n")
+  cat("  - Background proportion: ", round(background_proportion, 4), "\n", sep = "")
+  cat("  - Total family-phenotype pairs tested:", nrow(enrichment_results_annotated), "\n")
+  cat("  - Significantly enriched pairs (FDR < 0.05):", nrow(significant_cross_species), "\n")
+  
+  # Create detailed gene-level results for significant families
+  if (nrow(significant_cross_species) > 0) {
+    sig_families <- significant_cross_species %>%
+      dplyr::select(Phenotype, PantherFamily) %>%
+      dplyr::distinct()
+    
+    detailed_gene_results <- gene_panther_mapped %>%
+      dplyr::inner_join(sig_families, by = c("Phenotype", "PantherFamily")) %>%
+      dplyr::filter(SignificantFlag == TRUE) %>%
+      dplyr::left_join(panther.df, by = c("PantherFamily" = "PANTHER_ID")) %>%
+      dplyr::select(
+        Phenotype, PantherFamily, Name, Gene_ID, Species, 
+        Pvalue, FDR, TopSNP, TopSNP.Pvalue, No.SNPs, Chisq.Obs.
+      ) %>%
+      dplyr::arrange(Phenotype, PantherFamily, Pvalue)
+  } else {
+    detailed_gene_results <- data.frame()
+  }
+  
+  # Calculate species-level summary
+  species_summary <- gene_panther_mapped %>%
+    dplyr::group_by(Phenotype, PantherFamily, Species) %>%
+    dplyr::summarise(
+      n_genes = n(),
+      n_significant = sum(SignificantFlag, na.rm = TRUE),
+      has_significant = any(SignificantFlag),
+      min_pvalue = min(Pvalue, na.rm = TRUE),
+      gene_list = paste(Gene_ID[SignificantFlag], collapse = ";"),
+      .groups = 'drop'
+    )
+  
+  return(list(
+    all_results = enrichment_results_annotated,
+    significant_results = significant_cross_species,
+    detailed_gene_results = detailed_gene_results,
+    species_summary = species_summary,
+    gene_panther_mapped = gene_panther_mapped,
+    background_proportion = background_proportion,
+    median_proportion = median_proportion
+  ))
+}
+
+# You can change significance_method to "FDR" or "nominal" for different filtering
+cross_species_results <- crossSpeciesEnrichment(
+  setRes.gene,  # Gene-level association results
+  setRes.sig.setAssoc.panther,  # PANTHER set-level results (for reference)
+  gene.panther,  # Gene-PANTHER mapping
+  speInfo,  # Species information
+  panther.df,  # PANTHER family annotations
+  significance_method = "FDR"  # Options: "FDR", "Bonferroni", or "nominal"
+)
+
+# Display results summary
+cat("Cross-species enrichment analysis completed.\n")
+cat("Total gene family-phenotype combinations analyzed:", nrow(cross_species_results$all_results), "\n")
+cat("Significantly enriched across species (FDR < 0.05):", nrow(cross_species_results$significant_results), "\n")
+cat("Total significant genes in enriched families:", nrow(cross_species_results$detailed_gene_results), "\n")
+
+# View results
+View(cross_species_results$significant_results)
+View(cross_species_results$detailed_gene_results)
+
+saveRDS(cross_species_results, "14.setAssoc/cross_species_results.fdr.rds")
+cross_species_results <- readRDS("14.setAssoc/cross_species_results.fdr.rds")
+```
+
+### 4.2 Clean cross-species results
+
+```{r 4.2}
+cs.sig.raw <- cross_species_results$significant_results
+cs.sig <- cs.sig.raw %>% 
+  dplyr::filter(PhenoFamily %in% paste(setRes.PANTHER.sig$Phenotype, setRes.PANTHER.sig$Set, sep = "_"))
+# Split PhenoFamily into Phenotype and PANTHER.ID
+cs.sig <- cs.sig %>%
+  tidyr::separate(PhenoFamily, into = c("Phenotype", "PANTHER.ID"), sep = "_", remove = FALSE)
+
+# Merge cs.sig with native significant PANTHER set-based results
+cs.sig.merged <- cs.sig %>%
+  dplyr::left_join(
+    setRes.PANTHER.sig,
+    by = c("Phenotype" = "Phenotype", "PANTHER.ID" = "Set")
+  )
+
+# Save merged results
+saveRDS(cs.sig.merged, "14.setAssoc/cs.sig.merged.rds")
+write.table(cs.sig.merged, "14.setAssoc/cs.sig.merged.tsv", sep = "\t", row.names = F, col.names = T, quote = F)
+```
+
+### 4.3 Count of significant results
+
+```{r 4.3}
+cs.sig.merged <- readRDS("14.setAssoc/cs.sig.merged.rds")
+category_colors <- c(
+  "Anthropology" = "#257CB2",
+  "CurrentExposure" = "#E93E3F",
+  "Diet" = "#4F9F3B",
+  "EarlyLifeExposure" = "#FE8B15",
+  "Metabolite" = "#73489F",
+  "GeographySocioeconomics" = "#A6CEE3",
+  "HealthDisease" = "#F68181",
+  "MedicalMeasurement" = "#A5D981",
+  "MedicationUse" = "#F7F599",
+  "Stool" = "#10aec2"
+)
+phenotype_class_mapping <- setNames(phenInfo$Class, phenInfo$UnifiedName)
+
+# Number of low DTL SNVs for each phenotype
+cs.phen.df <- cs.sig.merged %>%
+  dplyr::select(Phenotype) %>%
+  table %>%
+  as.tibble() %>%
+  dplyr::arrange(desc(n))
+
+# Convert Phenotype to factor to maintain order
+cs.phen.df$Phenotype <- factor(cs.phen.df$Phenotype, levels = cs.phen.df$Phenotype)
+
+pdf("14.setAssoc/cs.sig.merged.count.barplot.pdf",width = 8,height = 3)
+ggplot(cs.phen.df, aes(x = Phenotype, y = n, fill = n)) +
+  geom_bar(stat = "identity", position = "stack") +
+  geom_text(aes(label = n), 
+            vjust = -0.5, 
+            size = 3, 
+            color = "black") +
+  scale_y_continuous(expand = c(0,0)) +
+  scale_fill_gradient(low = "grey90", high = "#4DBBD5")+
+  theme_classic() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, 
+                               colour = sapply(levels(cs.phen.df$Phenotype), 
+                                               function(x) category_colors[phenotype_class_mapping[x]])),
+    plot.title = element_text(hjust = 0.5),
+    legend.position = "none"
+  ) +
+  labs(title = NULL,x = NULL,y = "Significant association number"
+  )
+dev.off()
+
+# Filter rows containing "trna ligase" in name (case insensitive)
+cs.sig.merged.trna <- cs.sig.merged %>%
+  dplyr::filter(stringr::str_detect(Name, "(?i)trna ligase"))
+
+# Create a matrix of significant species counts for each PANTHER family and phenotype
+cs.sig.merged.trna.df <- cs.sig.merged.trna %>%
+  dplyr::select(Phenotype, PantherFamily, Name, n_species) %>%
+  as.data.frame()
+
+# Create heatmap using ComplexHeatmap
+
+# Create matrix for heatmap (PANTHER families as rows, phenotypes as columns)
+# Create unique row names by combining PantherFamily and Name
+mat_data <- cs.sig.merged.trna.df %>% 
+  dplyr::mutate(row_name = paste0(PantherFamily, "_", Name)) %>%
+  dplyr::select(-PantherFamily, -Name) %>%
+  tidyr::pivot_wider(names_from = Phenotype, values_from = n_species, values_fill = NA) %>%
+  tibble::column_to_rownames("row_name") %>%
+  as.matrix()
+
+# Store row names before conversion
+row_names_backup <- rownames(mat_data)
+
+# Convert matrix to numeric and keep NAs as NA (will be white in heatmap)
+mat <- apply(mat_data, 2, as.numeric)
+
+# Restore row names after conversion
+rownames(mat) <- row_names_backup
+
+# Update row names to be more readable (replace underscore with newline and truncate name)
+rownames(mat) <- rownames(mat) %>%
+  str_replace("_", ", ") %>%  # Replace underscore with newline for better display
+  str_replace("--TRNA.*", "")  %>%  # Replace underscore with newline for better display
+  str_replace("-TRNA.*", "")  %>%
+  str_replace("BIFUNCTIONAL ", "")   %>%
+  str_replace("; ", " and ") 
+
+# Check if matrix has proper dimensions
+if(nrow(mat) == 0 || ncol(mat) == 0) {
+  stop("Matrix is empty! Check the data.")
+}
+
+# Verify matrix has proper row and column names
+if(is.null(rownames(mat)) || is.null(colnames(mat))) {
+  stop("Matrix is missing row or column names!")
+}
+
+# Create simple column annotation
+col_ha <- HeatmapAnnotation(
+  empty = anno_empty(border = FALSE, height = unit(0.5, "cm")),
+  show_annotation_name = FALSE
+)
+
+# Get min, mean and max values (only for non-zero, non-NA values)
+mat_nonzero <- mat[mat > 0 & !is.na(mat)]
+if(length(mat_nonzero) > 0) {
+  mat_min <- min(mat_nonzero, na.rm=TRUE)
+  mat_max <- max(mat_nonzero, na.rm=TRUE)
+  mat_mean <- mean(c(mat_min, mat_max))
+} else {
+  mat_min <- 0
+  mat_max <- 1
+  mat_mean <- 0.5
+}
+
+# Create the heatmap
+ht <- Heatmap(mat,
+        name = "Number of\nspecies", 
+        col = colorRamp2(c(mat_min, mat_mean, mat_max), 
+                        c("#E3F2FD", "#90CAF9", "#1976D2")),  # Pure blue gradient from light to dark
+        na_col = "white",  # NA values will be white
+        cluster_rows = FALSE,  # No clustering
+        cluster_columns = FALSE,  # No clustering
+        show_row_names = TRUE,
+        show_column_names = TRUE,
+        row_names_gp = gpar(fontsize = 10),
+        column_names_gp = gpar(fontsize = 10),
+        row_names_side = "left",
+        column_names_rot = 45,
+        top_annotation = col_ha,
+        column_title = "Phenotypes",
+        row_title = "PANTHER Gene Families",
+        heatmap_legend_param = list(
+          title = "Number of\nspecies",
+          title_position = "leftcenter-rot",
+          legend_height = unit(4, "cm")
+        ),
+        # Add light gray grid lines
+        rect_gp = gpar(col = "lightgray", lwd = 0.5),
+        # Show values in cells (only for non-NA values)
+        cell_fun = function(j, i, x, y, width, height, fill) {
+          if(!is.na(mat[i, j]) && mat[i, j] > 0) {
+            grid.text(mat[i, j], x, y, gp = gpar(fontsize = 8, col = "black"))
+          }
+        })
+
+pdf("14.setAssoc/cs.sig.merged.trna.heatmap.pdf", width = 5, height = 6)
+draw(ht, heatmap_legend_side = "right", annotation_legend_side = "right")
+dev.off()
+
+```

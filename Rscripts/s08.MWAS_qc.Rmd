@@ -1,0 +1,259 @@
+---
+title: "SNV-MWAS result quality control"
+author: "Daoming Wang"
+date: "2025/02/26"
+output:
+  html_document: 
+    theme: flatly
+    highlight: espresso
+    toc: true
+    toc_depth: 4
+    toc_float: true
+  word_document: default
+  pdf_document:
+    includes:
+      in_header: header.tex
+      keep_tex: yes
+      latex_engine: xelatex
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## 1 Preparation
+
+### 1.1 Library
+
+```{r 1.1}
+suppressMessages(source("functions.R"))
+library(rgl)
+```
+
+### 1.2 Input
+
+```{r 1.2}
+speSumm.long <- read.table("00.rawData/speSumm/geno0.9.maf0.05.thin1000.LD.summ.tsv", sep = "\t",header = T)
+mwasSumm.EMMAX.long <-read.delim("00.rawData/mwas/summ/EMMAX.summ.tsv",header = T, quote = "")
+mwasSumm.GCTA.long <-read.delim("00.rawData/mwas/summ/GCTA.summ.tsv",header = T, quote = "")
+mwasSumm.Regenie.long <-read.delim("00.rawData/mwas/summ/Regenie.summ.tsv",header = T, quote = "")
+
+phenInfo<-read.table("02.phenotype_summary/phenInfoSumm.tsv", sep = "\t",header = T, check.names = F)
+```
+
+## 2 Clean table
+
+```{r 2}
+# Species summary
+speSumm.long$Stat <- paste(speSumm.long$Parameter, speSumm.long$Stat)
+speSumm <- speSumm.long[,c(4,1,2,3)] %>% pivot_wider(names_from = Stat, values_from = Value)
+
+# EMMAX
+mwasSumm.EMMAX <- pivot_wider(mwasSumm.EMMAX.long, names_from = Parameter, values_from = Value) %>% as.data.frame
+for (i in c(4:14)) {
+  mwasSumm.EMMAX[,i] <- as.numeric(mwasSumm.EMMAX[,i])
+}
+
+mwasSumm.EMMAX$Key <- paste(mwasSumm.EMMAX$Study, mwasSumm.EMMAX$Species, mwasSumm.EMMAX$Phenotype, sep = "_")
+#colnames(mwasSumm.EMMAX)[1:18] <- paste("EMMAX.", colnames(mwasSumm.EMMAX)[1:18], sep = "")
+
+# GCTA
+mwasSumm.GCTA <- pivot_wider(mwasSumm.GCTA.long, names_from = Parameter, values_from = Value) %>% as.data.frame
+for (i in c(4:14)) {
+  mwasSumm.GCTA[,i] <- as.numeric(mwasSumm.GCTA[,i])
+}
+
+mwasSumm.GCTA$Key <- paste(mwasSumm.GCTA$Study, mwasSumm.GCTA$Species, mwasSumm.GCTA$Phenotype, sep = "_")
+#colnames(mwasSumm.GCTA)[1:18] <- paste("GCTA.", colnames(mwasSumm.GCTA)[1:18], sep = "")
+
+# Regenie
+mwasSumm.Regenie <- pivot_wider(mwasSumm.Regenie.long, names_from = Parameter, values_from = Value) %>% as.data.frame
+for (i in c(4:14)) {
+  mwasSumm.Regenie[,i] <- as.numeric(mwasSumm.Regenie[,i])
+}
+
+mwasSumm.Regenie$Key <- paste(mwasSumm.Regenie$Study, mwasSumm.Regenie$Species, mwasSumm.Regenie$Phenotype, sep = "_")
+#colnames(mwasSumm.Regenie)[1:18] <- paste("Regenie.", colnames(mwasSumm.Regenie)[1:18], sep = "")
+```
+
+## 3 Export for merge
+
+```{r 3}
+mwasSumm.full_join <- dplyr::full_join(mwasSumm.EMMAX, mwasSumm.GCTA, by = "Key", suffix = c(".EMMAX", ".GCTA"))
+mwasSumm.full_join <- dplyr::full_join(mwasSumm.full_join, mwasSumm.Regenie, by = "Key", , suffix = c("", ".Regenie"))
+
+# mwasSumm.test <- mwasSumm %>% dplyr::filter(EMMAX.N.SNP.studyWideSig > 0 & GCTA.N.SNP.studyWideSig > 0 & Regenie.N.SNP.studyWideSig > 0 &
+#                                               (EMMAX.Lambda > 0.5 & EMMAX.Lambda < 2) & (GCTA.Lambda > 0.5 & GCTA.Lambda < 2) & (Regenie.Lambda > 0.5 & Regenie.Lambda < 2))
+
+mwasSumm <- rbind(mwasSumm.EMMAX, mwasSumm.GCTA, mwasSumm.Regenie)
+mwasSumm$Tool<-NA
+mwasSumm$Tool[mwasSumm$Algorithm=="LMM-REML"] <- "EMMAX"
+mwasSumm$Tool[mwasSumm$Algorithm=="HE"] <- "GCTA"
+mwasSumm$Tool[mwasSumm$Algorithm=="WGR"] <- "Regenie"
+
+mwasSumm$Lowest.P[is.infinite(mwasSumm$Lowest.P)] <- NA
+mwasSumm$Lowest.P.corrected[is.infinite(mwasSumm$Lowest.P.corrected)] <- NA
+mwasSumm$Prop.SNP.studyWideSig <- mwasSumm$N.SNP.studyWideSig / mwasSumm$N.SNP
+mwasSumm$Prop.SNP.studyWideSig.corrected <- mwasSumm$N.SNP.studyWideSig.corrected / mwasSumm$N.SNP
+
+
+mwasSumm.qc <- mwasSumm %>% dplyr::filter(mwasSumm$N.SNP>10) %>% na.omit() # Lambda > 0.5 & Lambda < 2
+
+mwasSumm.qc.list <- mwasSumm.qc %>%
+  dplyr::select(Study, Phenotype, Tool) %>% .[!duplicated(.), ]
+
+mwasSumm.qc.avail <- mwasSumm.qc.list %>%
+  pivot_wider(names_from = "Study", values_from = 1)
+mwasSumm.qc.avail$AvailableCohortN <- rowSums(!is.na(mwasSumm.qc.avail[,c(3,4,6:9)]))
+mwasSumm.qc.avail$MetaAnalysis <- mwasSumm.qc.avail$AvailableCohortN>=2
+mwasSumm.qc.avail$SingleCohortAnalysis <- mwasSumm.qc.avail$AvailableCohortN<2 & (!is.na(mwasSumm.qc.avail$dmp))
+
+phen.tool.list <- mwasSumm.qc.avail[mwasSumm.qc.avail$MetaAnalysis, 1:2]
+
+if(!dir.exists("08.MWAS_QC/")){dir.create("08.MWAS_QC/")}
+write.table(mwasSumm.qc, "08.MWAS_QC/mwasSumm.qc.tsv",
+            sep = "\t", row.names = F, col.names = T, quote = F)
+write.table(mwasSumm.qc.list, "08.MWAS_QC/mwasSumm.qc.list.tsv",
+            sep = "\t", row.names = F, col.names = T, quote = F)
+write.table(phen.tool.list, "08.MWAS_QC/mwasSumm.qc.avail.tsv",
+            sep = "\t", row.names = F, col.names = T, quote = F)
+write.table(phen.tool.list, "08.MWAS_QC/phen.tool.list.tsv",
+            sep = "\t", row.names = F, col.names = F, quote = F)
+```
+
+## 5 Visulization
+
+### 5.1 Impact of LD
+
+```{r 5.1}
+lambda.summ <- mwasSumm.full_join %>%
+  dplyr::group_by(Study.EMMAX, Species.EMMAX) %>%
+  dplyr::summarise(Lambda.EMMAX = median(Lambda.EMMAX, na.rm = TRUE),
+            Lambda.GCTA   = median(Lambda.GCTA,   na.rm = TRUE)) %>%
+  as.data.frame()
+
+colnames(lambda.summ) <- c("Cohort", "Species", "Lambda.EMMAX", "Lambda.GCTA")
+
+lambda.summ$ExtremLambdaProp.EMMAX <- NA
+lambda.summ$ExtremLambdaProp.GCTA  <- NA
+
+for (i in 1:nrow(lambda.summ)) {
+#  i <- 1
+  mwasSumm_i <- mwasSumm.full_join %>% 
+    dplyr::filter(Study.EMMAX == lambda.summ$Cohort[i] & Species.EMMAX == lambda.summ$Species[i])
+  lambda.summ$ExtremLambdaProp.EMMAX[i] <- 
+    sum(mwasSumm_i$Lambda.EMMAX > 2 | mwasSumm_i$Lambda.EMMAX < 0.5, na.rm = T)/sum(!is.na(mwasSumm_i$Lambda.EMMAX))
+  lambda.summ$ExtremLambdaProp.GCTA[i]   <- 
+    sum(mwasSumm_i$Lambda.GCTA > 2 | mwasSumm_i$Lambda.GCTA < 0.5, na.rm = T)/sum(!is.na(mwasSumm_i$Lambda.GCTA))
+}
+
+ld.summ <- speSumm %>%
+  group_by(Cohort, Species) %>%
+  summarise(LD = median(`LD Median`, na.rm = TRUE))
+
+lambda.ld.summ <- speSumm %>%
+  inner_join(lambda.summ, by = c("Cohort", "Species"))
+
+# Reshaping the data
+lambda.ld.summ$Key <- paste(lambda.ld.summ$Cohort, lambda.ld.summ$Species, sep = "_")
+lambda.ld.summ.long <- pivot_longer(lambda.ld.summ, cols = c("ExtremLambdaProp.EMMAX", "ExtremLambdaProp.GCTA"), names_to = "Model", values_to = "ExtremLambdaProp")
+
+# Creating the plot
+lambda.ld.summ.long %>%
+  dplyr::filter(Cohort=="dmp") %>%
+ggplot(aes(Model, ExtremLambdaProp, group = Model)) +
+  geom_boxplot(aes(color = Model)) +
+  geom_line(aes(group = Key), alpha = 0.2) +
+  geom_point(position = position_dodge(width = 0.75)) 
+```
+
+
+### 5.2 Impact of phenotype
+
+```{r 5.2}
+lambda.phen.summ <- mwasSumm.full_join %>%
+  dplyr::group_by(Study.EMMAX, Phenotype.EMMAX) %>%
+  dplyr::summarise(Lambda.EMMAX = median(Lambda.EMMAX, na.rm = TRUE),
+            Lambda.GCTA   = median(Lambda.GCTA,   na.rm = TRUE)) %>%
+  as.data.frame(lambda.summ)
+
+colnames(lambda.phen.summ) <- c("Cohort", "Phenotype", "Lambda.EMMAX", "Lambda.GCTA")
+
+lambda.phen.summ.info <- dplyr::left_join(lambda.phen.summ, phenInfo, by = c("Phenotype" = "UnifiedName"))
+
+# Reshaping the data
+lambda.phen.summ.info$Key <- paste(lambda.phen.summ.info$Cohort, lambda.phen.summ.info$Phenotype, sep = "_")
+lambda.phen.summ.info.long <- pivot_longer(lambda.phen.summ.info, cols = c("Lambda.EMMAX", "Lambda.GCTA"), names_to = "Model", values_to = "Lambda")
+
+## Overview
+lambda.phen.summ.info.long %>%
+  dplyr::filter(Cohort=="dmp") %>%
+  ggplot(aes(Phenotype, Lambda, group = Model))+
+  geom_bar(aes(color = ValueType, fill = ValueType), stat="identity")
+
+lambda.phen.summ.info.long %>%
+  dplyr::filter(Cohort=="dmp") %>%
+  ggplot(aes(Phenotype, Lambda, group = Model))+
+  geom_bar(aes(color = Model, fill = Model), stat="identity",position=position_dodge())
+
+lambda.phen.summ.info.long %>%
+  dplyr::filter(Cohort=="dmp" & ValueType != "Binary") %>%
+  ggplot(aes(Phenotype, Lambda, group = Model))+
+  geom_point(aes(color = Model, fill = Model),position=position_dodge())+
+  geom_segment(aes(x=Phenotype, xend=Phenotype, y=1, yend=Lambda),position=position_dodge())+
+  theme_light()
+
+
+lambda.phen.summ.info.long %>%
+  dplyr::filter(Cohort=="dmp" & ValueType == "Binary") %>%
+  ggplot(aes(Phenotype, Lambda, group = Model))+
+  geom_point(aes(color = Model, fill = Model),position=position_dodge())+
+  geom_segment(aes(x=Phenotype, xend=Phenotype, y=1, yend=Lambda),position=position_dodge())+
+  theme_light()
+
+lambda.phen.summ.info.long %>%
+  dplyr::filter(Cohort=="dmp" & ValueType == "Binary" ) %>%
+  ggplot(aes(SE.or.Percent_1.DMP, Lambda, group = Model))+
+  geom_point(aes(color = Model, fill = Model),position=position_dodge())+
+  theme_light()
+```
+
+### 5.3 Impact of phenotype and LD
+
+```{r 5.3}
+mwasSumm.full_join.phen <- dplyr::left_join(mwasSumm.full_join, phenInfo, by = c("Phenotype.EMMAX" = "UnifiedName"))
+
+mwasSumm.full_join.phen.contin <- mwasSumm.full_join.phen %>% dplyr::filter(ValueType != "Binary")
+
+contin.lambda.summ <- mwasSumm.full_join.phen.contin %>%
+  dplyr::group_by(Study.EMMAX, Species.EMMAX) %>%
+  dplyr::summarise(Lambda.EMMAX = median(Lambda.EMMAX, na.rm = TRUE),
+            Lambda.GCTA   = median(Lambda.GCTA,   na.rm = TRUE)) %>%
+  as.data.frame(lambda.summ)
+
+colnames(contin.lambda.summ) <- c("Cohort", "Species", "Lambda.EMMAX", "Lambda.GCTA")
+
+
+contin.lambda.summ$ExtremLambdaProp.EMMAX <- NA
+contin.lambda.summ$ExtremLambdaProp.GCTA   <- NA
+
+for (i in 1:nrow(contin.lambda.summ)) {
+#  i <- 1
+  mwasSumm.full_join_i <- mwasSumm.full_join %>% 
+    dplyr::filter(Study.EMMAX == contin.lambda.summ$Cohort[i] & Species.EMMAX == contin.lambda.summ$Species[i])
+  contin.lambda.summ$ExtremLambdaProp.EMMAX[i] <- 
+    sum(mwasSumm.full_join_i$Lambda.EMMAX > 2 | mwasSumm.full_join_i$Lambda.EMMAX < 0.5, na.rm = T)/sum(!is.na(mwasSumm.full_join_i$Lambda.EMMAX))
+  contin.lambda.summ$ExtremLambdaProp.GCTA[i]   <- 
+    sum(mwasSumm.full_join_i$Lambda.GCTA > 2 | mwasSumm.full_join_i$Lambda.GCTA < 0.5, na.rm = T)/sum(!is.na(mwasSumm.full_join_i$Lambda.GCTA))
+}
+
+contin.lambda.ld.summ <- speSumm %>%
+  inner_join(contin.lambda.summ, by = c("Cohort", "Species"))
+
+contin.lambda.ld.summ %>%
+  dplyr::filter(Cohort=="dmp" ) %>%
+  ggplot(aes(`LD High LD proportion`, ExtremLambdaProp.GCTA))+
+  geom_point()+
+  theme_light()
+```
+
