@@ -10,13 +10,13 @@ This repository provides the analysis workflow for a gut microbial single-nucleo
 
 ### 21 November 2026 — Author Correction: Supplementary Information (v21.0, clean version)
 
-This second update adds the [clean version of Supplementary Information (v21.0)](AuthorCorrection/Supplementary_Information_v21.0_clean.pdf) associated with the Author Correction of our published *Nature* article.
+This second update adds the [Supplementary Information (v21.0)](AuthorCorrection/Supplementary_Information_v21.0_clean.pdf) associated with the Author Correction of our published *Nature* article.
 
 - **Supplementary Note 5:** Revised the description of fine-mapping results to distinguish 282 single-SNV signals (not subjected to fine-mapping) from 658 multi-SNV signals, including the number of successful SuSiE analyses and SNVs with PIP > 0.8.
 - **Supplementary Fig. 6:** Updated the figure and legend to clarify that the phenotype-level bars combine high-PIP SNVs from fine-mapped multi-SNV signals with SNVs from single-SNV signals.
 - **Other supplementary updates:** Refined figure/panel references and cross-references, alongside minor text and formatting revisions.
 
-Only the **clean** Supplementary Information file is included in this second update. The associated analysis code and phenotype-level count table were provided in the preceding update below. These changes do not alter the original association analyses, SuSiE fine-mapping computations, or the main conclusions of the study.
+Only the Supplementary Information file is included in this second update. The associated analysis code and phenotype-level count table were provided in the preceding update below. These changes do not alter the original association analyses, SuSiE fine-mapping computations, or the main conclusions of the study.
 
 ### 21 November 2026 — Author Correction: Fine-mapping summary code and Supplementary Fig. 6 counts
 
