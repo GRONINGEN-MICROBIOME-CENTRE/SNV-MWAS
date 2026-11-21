@@ -8,7 +8,7 @@ This repository provides the analysis workflow for a gut microbial single-nucleo
 
 ## Updates
 
-### 21 November 2026 — Author Correction: Supplementary Information (v21.0, clean version)
+### 21 November 2026 — Author Correction: Supplementary Information (v21.0)
 
 This second update adds the [Supplementary Information (v21.0)](AuthorCorrection/Supplementary_Information_v21.0_clean.pdf) associated with the Author Correction of our published *Nature* article.
 
