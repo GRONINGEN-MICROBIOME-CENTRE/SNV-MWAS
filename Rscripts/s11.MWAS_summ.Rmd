@@ -1,7 +1,7 @@
 ---
-title: "SNV-MWAS result quality control"
+title: "SNV-MWAS result summary"
 author: "Daoming Wang"
-date: "2025/02/26"
+date: "2025/04/29"
 output:
   html_document: 
     theme: flatly
@@ -42,7 +42,7 @@ phenInfo<-read.table("01.cleanData/phenInfo/phenInfo.tsv", sep = "\t",header = T
 speInfo<-read.table("01.cleanData/speInfo/GT_Pro.909species.info.v2.0.tsv", sep = "\t", header = T, check.names = F)
 
 geneAnno.df <- read_rds("01.cleanData/annotation/geneAnno.df.rds")
-snvAnno.us.dts.df  <- read.table("03.genotypeSummary/snpAnno.UpstreamSnv.DistanceToStart.tsv")
+snvAnno.us.dts.df  <- read_rds("03.genotypeSummary/snpAnno.UpstreamSnv.DistanceToStart.tsv")
 susie.df <- read.table("00.rawData/fineMapping/susie.tsv", sep = "\t", header = T)
 snvAnno <- read_rds("00.rawData/snpAnno/snpAnno.rds")
 ```
@@ -134,12 +134,11 @@ for (i in 1:nrow(meta.EMMAX.metaAnalySig.qc)) {
 }
 meta.EMMAX.metaAnalySig.qc$Power <- meta.qc.power
 meta.EMMAX.metaAnalySig.qc$PIP <-
-  meta.EMMAX.metaAnalySig.qc$key %>% 
+  paste("EMMAX", "meta", meta.EMMAX.metaAnalySig.qc$Phenotype, meta.EMMAX.metaAnalySig.qc$SNP) %>%
   match(paste("EMMAX", "meta", susie.df$Phenotype, susie.df$SNP)) %>%
   susie.df$PIP[.]
 
 meta.EMMAX.metaAnalySig.qc$PutativeTrueEffectSnv <- NA
-meta.EMMAX.metaAnalySig.qc$PutativeTrueEffectSnv[is.na(meta.EMMAX.metaAnalySig.qc$PIP)] <- TRUE
 meta.EMMAX.metaAnalySig.qc$PutativeTrueEffectSnv[meta.EMMAX.metaAnalySig.qc$PIP>0.8] <- TRUE
 meta.EMMAX.metaAnalySig.qc$PutativeTrueEffectSnv[is.na(meta.EMMAX.metaAnalySig.qc$PutativeTrueEffectSnv)] <- FALSE
 
@@ -178,7 +177,7 @@ length(unique(meta.EMMAX.metaAnalySig.qc$SNP)) # 39663
 length(unique(meta.EMMAX.metaAnalySig.qc$CHR)) # 101
 
 # Number of SNVs with PIP > 0.8
-meta.EMMAX.metaAnalySig.qc$SNP[meta.EMMAX.metaAnalySig.qc$PutativeTrueEffectSnv==T] %>% unique %>% length # 13,198
+meta.EMMAX.metaAnalySig.qc$SNP[meta.EMMAX.metaAnalySig.qc$PutativeTrueEffectSnv==T] %>% unique %>% length # 2,476
 
 # Age signal number
 sum(meta.EMMAX.metaAnalySig.qc.tag$Phenotype=="Age") # 99
@@ -273,6 +272,8 @@ plot_grid(p_bar_1,p_bar_2, p_bar_3,p_bar_4,
 dev.off()
 
 # Comparison of ratio of each SNV impact category of each phenotype and all phenotypes between associated SNVs and all SNVs
+# The output table should be a table with 4 columns: Phenotype (all phenotypes can be considered as a new phenotype), impact catogory, ratio, and ratio of all phenotypes
+
 # Calculate impact category ratios for each phenotype
 impact_ratio_by_phenotype <- meta.EMMAX.metaAnalySig.qc %>%
   dplyr::group_by(Phenotype, Imact) %>%
@@ -355,6 +356,9 @@ write.table(impact_ratio.wide, "11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.impact.r
             sep = "\t", row.names = FALSE, col.names = TRUE, quote = FALSE)
 
 # Statistic test: if the ratio of missense variant + start/stop codon variant in associated SNVs of each phenotype is significantly higher than the ratio of all background SNVs
+# The test should be a chi-square test
+# The output table should can be added to the impact_ratio.wide table with extra columns:p-value, enrichment direction
+
 # Get background ratios for high-impact variants
 background_high_impact_ratio <- background_impact_counts %>%
   dplyr::filter(Imact %in% c("Missense_variant", "Start_or_stop_codon")) %>%
@@ -592,7 +596,6 @@ dev.off()
 
 ```{r 3.3}
 meta.EMMAX.metaAnalySig.qc.nltzfg <- meta.EMMAX.metaAnalySig.qc %>%
-  dplyr::filter(!is.na(P.300tzfg)) %>% 
   dplyr::filter(P.300tzfg < 0.05) 
 # How many signals can be supported by both Dutch and Tanzania cohorts
 paste(meta.EMMAX.metaAnalySig.qc.nltzfg$Phenotype, meta.EMMAX.metaAnalySig.qc.nltzfg$TagSnv) %>% unique %>% length # 161
@@ -689,8 +692,34 @@ cat("Total number of associations:", sum(heatmap_data), "\n")
 ```{r 3.4}
 meta.EMMAX.metaAnalySig.qc.fmdf <- meta.EMMAX.metaAnalySig.qc %>% dplyr::select(Phenotype, SNP, PIP, IsTagSnv, TagSnv,Imact,PutativeTrueEffectSnv)
 
-meta.EMMAX.metaAnalySig.qc.fm.count <- as.data.frame(table(meta.EMMAX.metaAnalySig.qc$Phenotype,meta.EMMAX.metaAnalySig.qc$PutativeTrueEffectSnv)) %>% dplyr::filter(Var2 == "TRUE" & Freq > 0) %>% dplyr::select(Var1, Freq)
-colnames(meta.EMMAX.metaAnalySig.qc.fm.count) <- c("Phenotype", "Number")
+# One SNV in a signal was not fine-mapped and is counted as an independent contributor.
+# PIP > 0.8 SNVs are counted from the SuSiE result. A SNV is counted once per phenotype.
+signal_snv_n <- meta.EMMAX.metaAnalySig.qc %>%
+  dplyr::count(Phenotype, TagSnv, name = "SignalSnvN")
+phenotype_class_mapping <- setNames(phenInfo$Class, phenInfo$UnifiedName)
+
+meta.EMMAX.metaAnalySig.qc.fm.count <- meta.EMMAX.metaAnalySig.qc %>%
+  dplyr::left_join(signal_snv_n, by = c("Phenotype", "TagSnv")) %>%
+  dplyr::group_by(Phenotype, SNP) %>%
+  dplyr::summarise(
+    HighPIP = any(PutativeTrueEffectSnv),
+    SingleSNV = any(SignalSnvN == 1),
+    .groups = "drop"
+  ) %>%
+  dplyr::filter(HighPIP | SingleSNV) %>%
+  dplyr::group_by(Phenotype) %>%
+  dplyr::summarise(
+    PIP_gt_0.8 = sum(HighPIP),
+    SingleSNV = sum(SingleSNV),
+    Number = dplyr::n(),
+    .groups = "drop"
+  ) %>%
+  dplyr::mutate(Class = phenotype_class_mapping[as.character(Phenotype)]) %>%
+  dplyr::select(Phenotype, Class, PIP_gt_0.8, SingleSNV, Number) %>%
+  dplyr::arrange(desc(Number), Phenotype)
+
+write.table(meta.EMMAX.metaAnalySig.qc.fm.count, "11.MWAS_summ/Supplementary_Fig_6_counts.tsv",
+            sep = "\t", row.names = F, col.names = T, quote = F)
 
 # Define category color mapping
 category_colors <- c(
@@ -706,35 +735,28 @@ category_colors <- c(
   "Stool" = "#10aec2"
 )
 
-# Create mapping between Phenotype and Class
-phenotype_class_mapping <- setNames(phenInfo$Class, phenInfo$UnifiedName)
+meta.EMMAX.metaAnalySig.qc.fm.count$Phenotype <- factor(
+  meta.EMMAX.metaAnalySig.qc.fm.count$Phenotype,
+  levels = meta.EMMAX.metaAnalySig.qc.fm.count$Phenotype
+)
 
-# Sort Phenotypes by total Number
-df_sorted <- meta.EMMAX.metaAnalySig.qc.fm.count %>%
-  dplyr::group_by(Phenotype) %>%
-  dplyr::arrange(desc(Number))
-
-# Convert Phenotype to factor to maintain order
-meta.EMMAX.metaAnalySig.qc.fm.count$Phenotype <- factor(meta.EMMAX.metaAnalySig.qc.fm.count$Phenotype, 
-                                                         levels = df_sorted$Phenotype)
-
-# Create bar plot
+# Nature double-column width (183 mm); all text 7 pt
 p <- ggplot(meta.EMMAX.metaAnalySig.qc.fm.count, aes(x = Phenotype, y = Number, fill = Number)) +
-  geom_bar(stat = "identity", position = "stack") +
-  scale_y_continuous(expand = c(0,0)) +
-  scale_fill_gradient(low = "grey90", high = "#3C5488B2")+
-  theme_classic() +
+  geom_bar(stat = "identity", width = 0.72) +
+  scale_y_continuous(expand = c(0, 0), limits = c(0, 330), breaks = seq(0, 300, 50)) +
+  scale_fill_gradient(low = "grey90", high = "#3C5488B2") +
+  theme_classic(base_size = 7, base_family = "sans") +
   theme(
-    axis.text.x = element_text(angle = 45, hjust = 1, 
-                               colour = sapply(levels(meta.EMMAX.metaAnalySig.qc.fm.count$Phenotype), 
+    axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = 7,
+                               colour = sapply(levels(meta.EMMAX.metaAnalySig.qc.fm.count$Phenotype),
                                                function(x) category_colors[phenotype_class_mapping[x]])),
-    plot.title = element_text(hjust = 0.5),
+    axis.text.y = element_text(size = 7, colour = "black"),
+    axis.title.y = element_text(size = 7),
     legend.position = "none"
   ) +
-  labs(title = NULL,x = NULL,y = "SNV number")
+  labs(title = NULL, x = NULL, y = "SNV number")
 
-# Print the plot
-pdf("11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.fm.count.barplot.pdf",width = 12.8,height = 5)
+pdf("11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.fm.count.barplot.pdf", width = 183/25.4, height = 155/25.4)
 print(p)
 dev.off()
 ```
@@ -856,12 +878,61 @@ rect3D(x0 = 0, y0 = y.Metabolite, z0 =min.log10p+0,
 dev.off()
 ```
 
+## 5 MAF, sample size and effect size
 
-## 5 Shared signals
+```{r 5}
+meta.maf.es <- meta.EMMAX.metaAnalySig.qc.tag %>% dplyr::select(Phenotype, AF2, Effect, OBS_CT)
+meta.maf.es$AF2[meta.maf.es$AF2>0.5] <- 1-meta.maf.es$AF2[meta.maf.es$AF2>0.5]
 
-### 5.1 Shared independent signal number between phenotypes
+meta.maf.es <- meta.maf.es %>%
+  dplyr::group_by(Phenotype) %>%
+  dplyr::mutate(Effect = qtrans(Effect)) %>%
+  dplyr::ungroup()
 
-```{r 5.1}
+# Correlation between effect size and MAF
+meta.maf.es.cor <- cor.test(meta.maf.es$AF2, meta.maf.es$Effect, method = "spearman")
+meta.maf.es.cor$estimate # -0.2920823 
+meta.maf.es.cor$p.value # 6.059176e-20
+p_maf.es <- ggplot(meta.maf.es, aes(x = AF2, y = abs(Effect))) +
+  geom_density_2d_filled() +
+  scale_x_continuous(expand = c(0, 0)) +
+  scale_y_continuous(expand = c(0, 0)) +
+  xlab("Minor allele frequency")+
+  ylab("Absolute standardized effect size")+
+  theme_bw()
+pdf("11.MWAS_summ/meta.tagSNV.maf.es.density.pdf",width = 5.2,height = 4.5)
+print(p_maf.es)
+dev.off()
+
+# Correlation between effect size and sample size
+meta.ss.es.cor <- cor.test(meta.maf.es$OBS_CT, meta.maf.es$Effect, method = "spearman")
+meta.ss.es.cor$estimate # -0.2550328
+meta.ss.es.cor$p.value # 2.014995e-15
+p_ss.es <- ggplot(meta.maf.es, aes(x = OBS_CT, y = abs(Effect))) +
+  geom_density_2d_filled() +
+  scale_x_continuous(expand = c(0, 0)) +
+  scale_y_continuous(expand = c(0, 0)) +
+  xlab("Sample size")+
+  ylab("Absolute standardized effect size")+
+  theme_bw()
+pdf("11.MWAS_summ/meta.tagSNV.ss.es.density.pdf",width = 5.2,height = 4.5)
+print(p_ss.es)
+dev.off()
+
+pdf("11.MWAS_summ/meta.tagSNV.maf.es.ss.es.density.pdf", height = 3, width = 9)
+plot_grid(p_maf.es,p_ss.es, 
+          rel_heights = c(1, 1),align = 'hv',
+          #labels = c("E", "F", "G"),
+          ncol = 2,label_size	= 8,vjust = 0)
+dev.off()
+
+```
+
+## 6 Shared signals
+
+### 6.1 Shared independent signal number between phenotypes
+
+```{r 6.1}
 phen.sig <- df_sorted$Phenotype %>% as.character()
 
 meta.EMMAX.metaAnalySig.qc.sharedSignal.long <- matrix(NA, nrow = length(phen.sig)*(length(phen.sig)-1)/2, ncol = 7) %>% as.data.frame()
@@ -898,7 +969,6 @@ for (i in 1:(length(phen.sig)-1) ) {
     k <- k +1
   }
 }
-
 
 meta.EMMAX.metaAnalySig.qc.sharedSignal.long$Phenotype2SuperClass <-
   meta.EMMAX.metaAnalySig.qc.sharedSignal.long$Phenotype2 %>%
@@ -957,7 +1027,7 @@ base_mat_ordered <- base_mat[ordered_labels, ordered_labels]
 num_mat_ordered <- num_mat[ordered_labels, ordered_labels]
 
 # Plot the ordered base matrix
-corrplot(base_mat_ordered,,method = 'color',
+corrplot(base_mat_ordered,
          diag = F, order = "original", addrect = 5,
          tl.col = 'black', tl.srt = 45,
          col = colorRampPalette(c("white", "#4575b4","#4575b4"))(100), 
@@ -981,11 +1051,18 @@ corrplot(num_upper,
          number.digits = 0)
 
 dev.off()
+
+
+
+
+
+
+
 ```
 
-### 5.2 Multi-phenotype assocaited SNVs
+### 6.2 Multi-phenotype assocaited SNVs
 
-```{r 5.2}
+```{r 6.2}
 multi.assoc.tagSnv <- paste(meta.EMMAX.metaAnalySig.qc.sharedSignal.long$SharedTagSnvs,collapse = ",") %>% str_split(",") %>% unlist() %>% unique
 multi.assoc.tagSnv <- multi.assoc.tagSnv[multi.assoc.tagSnv!=""]
 multi.assoc.tagSnv.df <- matrix(NA, nrow = length(multi.assoc.tagSnv), ncol = 3) %>% as.data.frame()
@@ -1004,9 +1081,9 @@ for (i in 1:length(multi.assoc.tagSnv)) {
 }
 ```
 
-## 6 Non-protein coding
+## 7 Non-protein coding
 
-```{r 6}
+```{r 7}
 meta.EMMAX.metaAnalySig.qc <- read_rds("11.MWAS_summ/meta.EMMAX.metaAnalySig.qc.rds")
 snv.dts <- read.table("03.genotypeSummary/snpAnno.UpstreamSnv.DistanceToStart.tsv", sep = "\t", header = T, quote = "")
 snv.dts.df <- snv.dts %>%
@@ -1075,13 +1152,11 @@ calculate_sliding_ratio(snv.dts.df.count.wide,10) %>%
   adjust_x_axis_title("Distance to gene start (bp)") |>
   adjust_y_axis_title("Ratio of SNVs with association") |>
   tidyplots::save_plot("11.MWAS_summ/UpstreamSnv.DistanceToStart.assocRatio.100bp.pdf")
-
-snv.dts.100 <- snv.dts %>% dplyr::filter(DistanceToStart>=-100)
 ```
 
-## 7 Age, health, and exposure
+## 8 Age, health, and exposure
 
-```{r 7}
+```{r 8}
 snv.class <- meta.EMMAX.metaAnalySig.qc %>% dplyr::select(SuperClass, Phenotype, SNP) %>% dplyr::filter(Phenotype != "Sex")
 snv.class$SuperClass[snv.class$Phenotype=="Age"]<- "Age"
 snv.class$Association <- 1
@@ -1106,10 +1181,14 @@ ComplexUpset::upset(snv.class, colnames(snv.class),
                     stripes=adjustcolor(c("#E64B35B2", "#4DBBD5B2", "#00A087B2" ), alpha.f = 0.5)
                     )
 dev.off()
-```
-## 8 Overview of microbial associations
 
-```{r 8}
+# "#E64B35B2" "#4DBBD5B2" "#00A087B2" "#3C5488B2" "#F39B7FB2" "#8491B4B2"
+# "#91D1C2B2" "#DC0000B2" "#7E6148B2"
+ 
+```
+## 9 Overview of microbial associations
+
+```{r 9}
 speAbunAssoc.meta$meta_bonferroni <- p.adjust(speAbunAssoc.meta$meta_p, method = "bonferroni")
 spe.phen.snv <- meta.EMMAX.metaAnalySig.qc %>% dplyr::select(Phenotype, Species.1) %>% unique
 spe.phen.abu <- speAbunAssoc.meta %>% dplyr::filter(meta_bonferroni<0.05) %>% dplyr::select(Phenotype, Species)  %>% dplyr::filter(.$Species %in% spe.mwas.list$V1) %>% unique()

@@ -1,8 +1,23 @@
-# Microbiome-wide PheWAS links gut microbial SNVs to human health and exposures
+# Microbiome-wide PheWAS links gut microbial SNVs to health and exposures
 
 ## Project Overview
 
-This project implements a comprehensive analysis workflow for gut microbial single-nucleotide variants (SNVs)-based metagenome-wide association study (SNV-MWAS). The analysis aims to identify microbial SNVs associated with host phenotypes and environment exposures, providing new insights into host-microbiome interaction.
+This repository provides the analysis workflow for a gut microbial single-nucleotide variant (SNV)-based metagenome-wide association study (SNV-MWAS). The study examines associations between microbial SNVs and host health phenotypes and environmental exposures, providing insights into host–microbiome interactions.
+
+**Published article:** Wang, D., Goumagias, A., Andreu-Sánchez, S. *et al.* [Microbiome-wide PheWAS links gut microbial SNVs to health and exposures](https://doi.org/10.1038/s41586-026-11220-0). *Nature* (2026; published online 4 November 2026).
+
+## Updates
+
+### 21 November 2026 — Author Correction: Fine-mapping summary code and Supplementary Fig. 6 counts
+
+This update documents revisions to the fine-mapping summary code and the phenotype-level counts used for Supplementary Fig. 6. The summary distinguishes high-PIP SNVs obtained from SuSiE-RSS fine-mapping from single-SNV signals that were not fine-mapped.
+
+- **Fine-mapping signal categories:** Of 940 independent association signals, 282 contained only one SNV and were treated as having a putative independent contribution by default; these were not fine-mapped and their PIP was recorded as NA. The other 658 signals contained multiple SNVs, of which 657 yielded SuSiE results and one (containing three SNVs) did not.
+- **High-PIP results:** Among the 657 successfully fine-mapped signals, 609 contained at least one SNV with PIP > 0.8, representing 2,476 distinct SNVs and 2,597 SNV–phenotype associations; the remaining 48 contained no SNVs with PIP > 0.8.
+- **Code — [`Rscripts/s11.MWAS_summ.Rmd`](Rscripts/s11.MWAS_summ.Rmd):** Updated the fine-mapping summary to match PIP values by individual SNV identifier rather than propagating the tag SNV's PIP across a signal. Supplementary Fig. 6 plotting counts combine high-PIP SNVs from multi-SNV signals with one SNV per single-SNV signal; multi-SNV signals without SuSiE results are excluded.
+- **Counts — [`AuthorCorrection/Supplementary_Fig_6_counts.tsv`](AuthorCorrection/Supplementary_Fig_6_counts.tsv):** Added the updated phenotype-level counts for Supplementary Fig. 6.
+
+These changes affect the fine-mapping summary and its visualization, not the original SNV-MWAS association testing or the SuSiE fine-mapping computations. The main conclusions of the study remain unchanged.
 
 ## Analysis Workflow Overview
 
@@ -88,7 +103,7 @@ subgraph "Post-MWAS analysis"
 ## Directory Structure
 
 ```
-SNV_MWAS/
+SNV-MWAS/
 ├── bin/                   # Analysis scripts (R, Python, Perl, Shell)
 ├── qc/                    # SNV data quality control
 ├── prepareMWAS/           # MWAS input data preparation
@@ -103,7 +118,8 @@ SNV_MWAS/
 ├── gtdbtk/                # GTDB-tk taxonomy annotation
 ├── snpAnno/               # SNV impact annotation (SnpEff)
 ├── speAbun/               # Species abundance estimation (CoverM)
-└── Rscripts/              # Downstream statistical analysis and visualization in R
+├── Rscripts/              # Downstream statistical analysis and visualization in R
+└── AuthorCorrection/      # Author Correction-related summary data and supplementary materials
 ```
 
 ## Software Dependencies
@@ -142,7 +158,7 @@ SNV_MWAS/
 | Bracken | - | https://ccb.jhu.edu/software/bracken/ | Species abundance estimation |
 | csvtk | - | https://bioinf.shenwei.me/csvtk/ | CSV file processing |
 | bgenix | - | https://enkre.net/cgi-bin/code/bgen/trac | BGEN format file indexing |
-| SuSieR | - | https://github.com/stephenslab/susieR | Fine mapping analysis |
+| susieR | - | https://github.com/stephenslab/susieR | Fine mapping analysis |
 
 ## HPC Environment Configuration
 
@@ -236,18 +252,19 @@ SNV_MWAS/
 
 ## Citation
 
-If you use this analysis pipeline, please cite the relevant software and this repository:
+If you use this analysis pipeline, please cite the published article and the relevant software:
 
 ```bibtex
-@article{wang2024microbiome,
-  title={Microbiome-wide PheWAS links gut microbial SNVs to human health and exposures},
-  author={Jingyuan Fu and Daoming Wang and Sergio Andreu-S{\'a}nchez and Haoran Peng and others},
-  journal={Research Square (Preprint)},
-  year={2024},
-  url={https://www.researchsquare.com/article/rs-5063726/v1},
-  doi={10.21203/rs.3.rs-5063726/v1}
+@article{Wang2026MicrobiomePheWAS,
+  author  = {Wang, Daoming and Goumagias, Archontis and Andreu-S{\'a}nchez, Sergio and Peng, Haoran and others},
+  title   = {Microbiome-wide PheWAS links gut microbial SNVs to health and exposures},
+  journal = {Nature},
+  year    = {2026},
+  doi     = {10.1038/s41586-026-11220-0},
+  url     = {https://doi.org/10.1038/s41586-026-11220-0}
 }
 ```
+
 
 ## Contact Information
 
